@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:firebase_database/firebase_database.dart';
 
 class AppUsageSectionWidget extends StatefulWidget {
-  final String deviceCode;
-  const AppUsageSectionWidget({Key? key, required this.deviceCode}) : super(key: key);
+  final String deviceId;
+  const AppUsageSectionWidget({Key? key, required this.deviceId}) : super(key: key);
 
   @override
   _AppUsageSectionWidgetState createState() => _AppUsageSectionWidgetState();
@@ -49,7 +49,7 @@ class _AppUsageSectionWidgetState extends State<AppUsageSectionWidget> {
             if (_isExpanded) ...[
               const Divider(height: 15),
               StreamBuilder(
-                stream: FirebaseDatabase.instance.ref('devices/${widget.deviceCode}/appUsage').onValue,
+                stream: FirebaseDatabase.instance.ref('devices/${widget.deviceId}/appUsage').onValue,
                 builder: (context, AsyncSnapshot<DatabaseEvent> snapshot) {
                   if (!snapshot.hasData || snapshot.data!.snapshot.value == null) {
                     return const Padding(

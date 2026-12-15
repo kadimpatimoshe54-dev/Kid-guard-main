@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:firebase_database/firebase_database.dart';
 
 class AlertSectionWidget extends StatefulWidget {
-  final String deviceCode;
-  const AlertSectionWidget({Key? key, required this.deviceCode}) : super(key: key);
+  final String deviceId;
+  const AlertSectionWidget({Key? key, required this.deviceId}) : super(key: key);
 
   @override
   _AlertSectionWidgetState createState() => _AlertSectionWidgetState();
@@ -49,7 +49,7 @@ class _AlertSectionWidgetState extends State<AlertSectionWidget> {
             if (_isExpanded) ...[
               const Divider(height: 15),
               StreamBuilder(
-                stream: FirebaseDatabase.instance.ref('devices/${widget.deviceCode}/alerts').onValue,
+                stream: FirebaseDatabase.instance.ref('devices/${widget.deviceId}/alerts').onValue,
                 builder: (context, AsyncSnapshot<DatabaseEvent> snapshot) {
                   if (!snapshot.hasData || snapshot.data!.snapshot.value == null) {
                     return const Padding(

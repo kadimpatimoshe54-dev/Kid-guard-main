@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../viewmodels/parent_view_model.dart';
 import '../models/child_device.dart';
 
-/// Screen for entering and validating the 4-digit bind code against Firebase RTDB
+/// Screen for entering and validating one-time FG pairing codes against Firebase RTDB
 class PairDeviceScreen extends StatefulWidget {
   final ParentViewModel viewModel;
   final Function(ChildDevice device) onDevicePaired;
@@ -36,7 +36,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
   void _onCodeChanged(String value) {
     setState(() => _errorMessage = null);
     final clean = value.trim();
-    if (clean.length >= 4) {
+    if (clean.length >= 9) {
       _searchCode(clean);
     } else {
       setState(() {
@@ -71,8 +71,8 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
 
   Future<void> _handlePairDevice() async {
     final code = _codeController.text.trim();
-    if (code.isEmpty || code.length < 4) {
-      setState(() => _errorMessage = 'Please enter a valid 4-digit code.');
+    if (!RegExp(r'^FG-[A-Z0-9]{6}$', caseSensitive: false).hasMatch(code)) {
+      setState(() => _errorMessage = 'Please enter a valid FG-XXXXXX code.');
       return;
     }
 
@@ -148,7 +148,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                   const SizedBox(height: 16),
 
                   const Text(
-                    'Enter 4-Digit Bind Code',
+                    'Enter One-Time Pairing Code',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 22,
@@ -159,7 +159,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'Open the KidGuard Child app on your child\'s phone and enter the 4-digit code displayed on their screen.',
+                    'Open the KidGuard Child app on your child\'s phone and enter the one-time FG-XXXXXX code displayed on their screen.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 13,
@@ -169,7 +169,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                   ),
                   const SizedBox(height: 24),
 
-                  // 4-Digit Code Input Card
+                  // One-time code input card
                   Container(
                     padding: const EdgeInsets.all(20),
                     decoration: BoxDecoration(
@@ -184,7 +184,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Text(
-                              '4-DIGIT CODE / PAIRING KEY',
+                              'ONE-TIME FG CODE',
                               style: TextStyle(
                                 fontSize: 10,
                                 fontWeight: FontWeight.bold,
@@ -218,7 +218,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                           ),
                           onChanged: _onCodeChanged,
                           decoration: InputDecoration(
-                            hintText: '8492',
+                            hintText: 'FG-ABC123',
                             hintStyle: TextStyle(
                               color: Colors.grey.shade300,
                               letterSpacing: 6,
@@ -281,7 +281,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                     ),
                   ),
 
-                  // Verification Card (When found in Firebase RTDB)
+                  // Verification card (when the code is found in Firebase RTDB)
                   if (_verificationResult != null) ...[
                     const SizedBox(height: 16),
                     Container(
@@ -307,7 +307,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                               const SizedBox(width: 10),
                               const Expanded(
                                 child: Text(
-                                  'Device Verified in Firebase RTDB',
+                                  'Unused Code Verified',
                                   style: TextStyle(
                                     fontSize: 13,
                                     fontWeight: FontWeight.bold,
@@ -409,7 +409,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                                 child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                               ),
                               SizedBox(width: 10),
-                              Text('Establishing RTDB connection...', style: TextStyle(fontWeight: FontWeight.bold)),
+                              Text(                              'Claiming one-time code...', style: TextStyle(fontWeight: FontWeight.bold)),
                             ],
                           )
                         : const Row(
@@ -417,7 +417,7 @@ class _PairDeviceScreenState extends State<PairDeviceScreen> {
                             children: [
                               Icon(Icons.link_rounded, size: 18),
                               SizedBox(width: 8),
-                              Text('Validate & Pair Device', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+                              Text('Claim & Pair Device', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
                             ],
                           ),
                   ),

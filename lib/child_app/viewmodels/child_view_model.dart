@@ -40,6 +40,7 @@ class ChildViewModel extends ChangeNotifier {
   Timer? _pairingCheckTimer;
   Timer? _heartbeatTimer;
   bool _heartbeatWriteInFlight = false;
+  bool _handlingParentUnlink = false;
   String? _parentUid;
   String? _accountUid;
   String? _childUid;
@@ -203,7 +204,7 @@ class ChildViewModel extends ChangeNotifier {
     _deviceId = 'DEV_${_childUid!.toUpperCase()}';
     await prefs.setString(deviceIdKey, _deviceId);
     _childId = _deviceId;
-    _pairingCode = await _loadOrCreateLockedPairingCode(_childUid!);
+    _pairingCode = '';
 
     // 3. Start Android 14 (API 34) Foreground Task Service
     await foregroundTaskService.startProtectionService(
@@ -221,17 +222,15 @@ class ChildViewModel extends ChangeNotifier {
         : null;
     if (storedParentUid != null && storedParentUid.isNotEmpty) {
       _parentUid = storedParentUid;
-      final existingChild = await _rtdbClient.getPath(
-        'parents/$storedParentUid/children/$_deviceId',
-      );
-      if (existingChild is Map && existingChild['pairingCode'] != null) {
-        _pairingCode = existingChild['pairingCode'].toString();
-      } else if (deviceData is Map && deviceData['pairingCode'] != null) {
-        _pairingCode = deviceData['pairingCode'].toString();
+      final legacyCode = deviceData is Map
+          ? deviceData['pairingCode']?.toString()
+          : null;
+      if (legacyCode != null) {
+        await _clearConsumedPairingCode(legacyCode);
       }
       _isPaired = true;
-      await _bindChildUidToDevice();
       _onPairingSuccess();
+      _startPairingCheckTimer();
       notifyListeners();
     } else {
       _parentUid = _accountUid;
@@ -242,27 +241,16 @@ class ChildViewModel extends ChangeNotifier {
           accountChild['parentUid'] is String &&
           (accountChild['parentUid'] as String).isNotEmpty) {
         _parentUid = accountChild['parentUid'].toString();
+        final legacyCode = accountChild['pairingCode']?.toString();
+        if (legacyCode != null) {
+          await _clearConsumedPairingCode(legacyCode);
+        }
         _isPaired = true;
-        _pairingCode = accountChild['pairingCode']?.toString() ?? _pairingCode;
-        await _bindChildUidToDevice();
         _onPairingSuccess();
+        _startPairingCheckTimer();
         notifyListeners();
       } else {
-        // Not linked yet: Check if we have an active pending bind for this account
-        final pendingBinds = await _rtdbClient.getPath('pending_binds', queryParams: {
-          'orderBy': 'parentUid',
-          'equalTo': _accountUid!,
-        });
-
-        if (pendingBinds != null && pendingBinds is Map && pendingBinds.isNotEmpty) {
-          // Use existing pending code
-          final firstKey = pendingBinds.keys.first;
-          _pairingCode = firstKey;
-        } else {
-          // Create new pending bind
-          await _publishPendingBind();
-        }
-        await _bindChildUidToDevice();
+        await _publishPendingBind();
         _startPairingCheckTimer();
       }
     }
@@ -270,47 +258,6 @@ class ChildViewModel extends ChangeNotifier {
     _startHeartbeat();
     _subscribeToNativeNotifications();
   }
-
-  Future<String> _loadOrCreateLockedPairingCode(String uid) async {
-    final codeRef = FirebaseDatabase.instance.ref('user_pairing_codes/$uid');
-    var codeValue = (await codeRef.get()).value;
-
-    if (codeValue == null) {
-      final newCode = _generateFlashGetCode();
-      try {
-        await FirebaseDatabase.instance.ref().update({
-          'user_pairing_codes/$uid': newCode,
-          ..._pairingCodeDeviceUpdates(newCode, uid),
-        });
-        codeValue = newCode;
-      } catch (error) {
-        codeValue = (await codeRef.get()).value;
-        if (codeValue == null) rethrow;
-      }
-    }
-
-    if (codeValue is! String ||
-        !RegExp(r'^FG-[A-Z0-9]{6}$', caseSensitive: false).hasMatch(codeValue)) {
-      throw StateError('The account does not have a valid permanent pairing code.');
-    }
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('kidguard_locked_pairing_code_$uid', codeValue);
-    return codeValue;
-  }
-
-  Map<String, Object?> _pairingCodeDeviceUpdates(String code, String childUid) => {
-        'devices/$code/deviceId': _deviceId,
-        'devices/$code/childId': _deviceId,
-        'devices/$code/childUid': childUid,
-        'devices/$code/pairingCode': code,
-        'devices/$code/deviceModelName': _deviceModelName,
-        'devices/$_deviceId/deviceId': _deviceId,
-        'devices/$_deviceId/childId': _deviceId,
-        'devices/$_deviceId/childUid': childUid,
-        'devices/$_deviceId/pairingCode': code,
-        'devices/$_deviceId/deviceModelName': _deviceModelName,
-      };
 
   /// Listens to native Android notifications via EventChannel
   void _subscribeToNativeNotifications() {
@@ -327,7 +274,7 @@ class ChildViewModel extends ChangeNotifier {
           timestamp: data['timestamp'] ?? DateTime.now().millisecondsSinceEpoch,
         );
         notificationService.pushNotification(
-          pairingCode: _pairingCode,
+          deviceId: _deviceId,
           notification: payload,
         );
       }
@@ -358,96 +305,150 @@ class ChildViewModel extends ChangeNotifier {
   }
 
   /// Publishes a one-time binding code record into /pending_binds
-  /// Strictly enforces one active pairing code per parent account.
-  Future<void> _publishPendingBind() async {
-    if (_parentUid == null) return;
-    await _bindChildUidToDevice();
-    
-    // 1. Cleanup: Check for any existing pending binds for this account and remove them
-    try {
-      final existing = await _rtdbClient.getPath('pending_binds', queryParams: {
-        'orderBy': 'parentUid',
-        'equalTo': _parentUid!,
-      });
-      
-      if (existing != null && existing is Map) {
-        for (var key in existing.keys) {
-          await _rtdbClient.setPath('pending_binds/$key', null); // Delete stale code
-        }
-      }
-    } catch (e) {
-      debugPrint('Stale code cleanup note: $e');
-    }
-
-    // 2. Publish the new code
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final payload = {
-      'deviceId': _deviceId,
-      'childId': _childId,
-      'pairingCode': _pairingCode,
-      'deviceModelName': _deviceModelName,
-      'parentUid': _parentUid,
-      'status': 'pending_bind',
-      'createdAt': now,
-    };
-
-    await _rtdbClient.updatePath('pending_binds/$_pairingCode', payload);
-    await _rtdbClient.updatePath('devices/$_deviceId', {
-      'deviceId': _deviceId,
-      'childId': _childId,
-      'childUid': _childUid,
-      'pairingCode': _pairingCode,
-      'deviceModelName': _deviceModelName,
-      'status': 'pending_bind',
-    });
-    await _rtdbClient.updatePath('devices/$_pairingCode', {
-      'deviceId': _deviceId,
-      'childId': _childId,
-      'childUid': _childUid,
-      'pairingCode': _pairingCode,
-      'deviceModelName': _deviceModelName,
-      'status': 'pending_bind',
-    });
-  }
-
-  Future<void> _bindChildUidToDevice() async {
+  /// Reuses one active code per child account, or reserves a fresh one.
+  Future<void> _publishPendingBind({bool forceNewCode = false}) async {
     final childUid = _childUid;
     if (childUid == null) throw StateError('Child Firebase Auth UID is unavailable.');
+    final database = FirebaseDatabase.instance;
+    final pendingSnapshot = await database
+        .ref('pending_binds')
+        .orderByChild('childUid')
+        .equalTo(childUid)
+        .get();
+    final pending = pendingSnapshot.value;
 
-    final codeBinding = await FirebaseDatabase.instance
-        .ref('devices/$_pairingCode/childUid')
-        .runTransaction((currentValue) {
-      if (currentValue == null || currentValue == childUid) {
-        return Transaction.success(childUid);
+    if (pending is Map) {
+      for (final entry in pending.entries) {
+        final key = entry.key.toString();
+        if (entry.value is! Map) continue;
+        final record = Map<String, dynamic>.from(entry.value as Map);
+        if (!forceNewCode &&
+            record['status'] == 'paired' &&
+            record['parentUid'] is String &&
+            (record['parentUid'] as String).isNotEmpty &&
+            record['deviceId'] == _deviceId) {
+          _pairingCode = key;
+          return;
+        }
+        if (!forceNewCode &&
+            record['status'] == 'pending_bind' &&
+            record['pairingCode'] == key &&
+            record['deviceId'] == _deviceId) {
+          _pairingCode = key;
+          await _writePendingBindRecords(record);
+          return;
+        }
+        if (record['childUid'] == childUid) {
+          await database.ref().update({
+            'pending_binds/$key': null,
+            'devices/$key': null,
+          });
+        }
       }
-      return Transaction.abort();
-    }, applyLocally: false);
-    if (!codeBinding.committed || codeBinding.snapshot.value != childUid) {
-      throw StateError('This pairing code is already bound to another child account.');
+    }
+    final legacyPendingSnapshot = await database
+        .ref('pending_binds')
+        .orderByChild('parentUid')
+        .equalTo(childUid)
+        .get();
+    final legacyPending = legacyPendingSnapshot.value;
+    if (legacyPending is Map) {
+      for (final entry in legacyPending.entries) {
+        final key = entry.key.toString();
+        if (entry.value is Map &&
+            (entry.value as Map)['childUid'] == null &&
+            (entry.value as Map)['deviceId'] == _deviceId) {
+          await database.ref().update({
+            'pending_binds/$key': null,
+            'devices/$key': null,
+          });
+        }
+      }
     }
 
-    final stableRecord = await _rtdbClient.getPath('devices/$_deviceId');
-    final existingStable = stableRecord is Map
-        ? Map<String, dynamic>.from(stableRecord)
-        : <String, dynamic>{};
-    if (existingStable['parentUid'] != null &&
-        existingStable['childUid'] != null &&
-        existingStable['childUid'] != childUid) {
-      throw StateError('This stable device is linked to a different child account.');
+    final previousCode = (await database.ref('user_pairing_codes/$childUid').get()).value;
+    if (previousCode is String &&
+        RegExp(r'^FG-[A-Z0-9]{6}$').hasMatch(previousCode)) {
+      final oldDevice = (await database.ref('devices/$previousCode').get()).value;
+      if (oldDevice is Map && oldDevice['childUid'] == childUid) {
+        await database.ref('devices/$previousCode').remove();
+      }
+      await database.ref('user_pairing_codes/$childUid').remove();
+    }
+
+    for (var attempt = 0; attempt < 8; attempt++) {
+      final code = _generateFlashGetCode();
+
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final record = <String, dynamic>{
+        'deviceId': _deviceId,
+        'childId': _childId,
+        'childUid': childUid,
+        'pairingCode': code,
+        'deviceModelName': _deviceModelName,
+        'status': 'pending_bind',
+        'createdAt': now,
+      };
+      final reservation = await database.ref('pending_binds/$code').runTransaction(
+        (currentValue) => currentValue == null
+            ? Transaction.success(record)
+            : Transaction.abort(),
+        applyLocally: false,
+      );
+      if (!reservation.committed) continue;
+
+      _pairingCode = code;
+      try {
+        await _writePendingBindRecords(record);
+        return;
+      } catch (_) {
+        _pairingCode = '';
+        await database.ref('pending_binds/$code').remove();
+        rethrow;
+      }
+    }
+    throw StateError('Unable to reserve a unique pairing code. Please try again.');
+  }
+
+  Future<void> _writePendingBindRecords(Map<String, dynamic> record) async {
+    final code = record['pairingCode']?.toString();
+    final childUid = record['childUid']?.toString();
+    if (code == null || childUid == null || code != _pairingCode) {
+      throw StateError('The pending pairing record is incomplete.');
     }
 
     await FirebaseDatabase.instance.ref().update({
-      'devices/$_pairingCode/deviceId': _deviceId,
-      'devices/$_pairingCode/childId': _childId,
-      'devices/$_pairingCode/childUid': childUid,
-      'devices/$_pairingCode/pairingCode': _pairingCode,
-      'devices/$_pairingCode/deviceModelName': _deviceModelName,
       'devices/$_deviceId/deviceId': _deviceId,
       'devices/$_deviceId/childId': _childId,
       'devices/$_deviceId/childUid': childUid,
-      'devices/$_deviceId/pairingCode': _pairingCode,
+      'devices/$_deviceId/pairingCode': code,
       'devices/$_deviceId/deviceModelName': _deviceModelName,
+      'devices/$_deviceId/status': 'pending_bind',
+      'user_pairing_codes/$childUid': code,
     });
+  }
+
+  Future<void> _clearConsumedPairingCode(String code) async {
+    if (!RegExp(r'^FG-[A-Z0-9]{6}$').hasMatch(code)) return;
+    final database = FirebaseDatabase.instance;
+    final storedCode =
+        (await database.ref('user_pairing_codes/$_childUid').get()).value;
+    final legacyAlias = await database.ref('devices/$code').get();
+    final updates = <String, Object?>{
+      'devices/$_deviceId/pairingCode': null,
+    };
+    if (legacyAlias.value is Map &&
+        (legacyAlias.value as Map)['childUid'] == _childUid) {
+      updates['devices/$code'] = null;
+    }
+    if (storedCode == code) {
+      updates.addAll({
+        'pending_binds/$code': null,
+        'pairings/$code': null,
+        'user_pairing_codes/$_childUid': null,
+      });
+    }
+    await database.ref().update(updates);
   }
 
   /// Publishes battery and device telemetry under the paired parent's record.
@@ -471,6 +472,14 @@ class ChildViewModel extends ChangeNotifier {
     _pairingCheckTimer?.cancel();
     _pairingCheckTimer = Timer.periodic(const Duration(seconds: 4), (_) async {
       if (_isPaired) {
+        if (_handlingParentUnlink) return;
+        final stableDevice = await _rtdbClient.getPath('devices/$_deviceId');
+        if (stableDevice is Map &&
+            stableDevice['status'] == 'unpaired' &&
+            stableDevice['parentUid'] == null) {
+          await _handleParentUnlink();
+          return;
+        }
         _listenForRemoteCommands();
         return;
       }
@@ -481,15 +490,7 @@ class ChildViewModel extends ChangeNotifier {
           : null;
       if (parentUid != null && parentUid.isNotEmpty) {
         _parentUid = parentUid;
-        final deviceData = await _rtdbClient.getPath(
-          'parents/$parentUid/children/$_deviceId',
-        );
-        if (deviceData is Map && deviceData['pairingCode'] != null) {
-          _pairingCode = deviceData['pairingCode'].toString();
-        }
-        _isPaired = true;
-        _onPairingSuccess();
-        notifyListeners();
+        _markPaired(parentUid);
         return;
       }
 
@@ -499,36 +500,54 @@ class ChildViewModel extends ChangeNotifier {
         'parents/$accountUid/children/$_deviceId',
       );
       if (deviceData is Map && deviceData['status'] == 'paired') {
-        _parentUid = deviceData['parentUid']?.toString() ?? accountUid;
-        _pairingCode = deviceData['pairingCode']?.toString() ?? _pairingCode;
-        _isPaired = true;
-        _onPairingSuccess();
-        notifyListeners();
+        _markPaired(deviceData['parentUid']?.toString() ?? accountUid);
       }
     });
+  }
+
+  void _markPaired(String parentUid) {
+    _parentUid = parentUid;
+    _isPaired = true;
+    _pairingCode = '';
+    _onPairingSuccess();
+    notifyListeners();
+  }
+
+  Future<void> _handleParentUnlink() async {
+    _handlingParentUnlink = true;
+    locationService.stopTracking();
+    batteryService.stopMonitoring();
+    await cameraStreamService.stopStream(_deviceId);
+    await screenMirrorService.stopScreenShare(deviceId: _deviceId);
+    await audioStreamService.stopAudioStream(_deviceId);
+    _parentUid = _accountUid;
+    _isPaired = false;
+    _pairingCode = '';
+    try {
+      await _publishPendingBind(forceNewCode: true);
+      notifyListeners();
+    } finally {
+      _handlingParentUnlink = false;
+    }
   }
 
   /// Automatically trigger services and initial telemetry sync upon real pairing
   void _onPairingSuccess() {
     if (_locationEnabled) {
       locationService.startTracking(
-        pairingCode: _pairingCode,
+        deviceId: _deviceId,
         onUpdateToParent: (data) {
           if (_parentUid != null && _childId != null) {
             _rtdbClient.updatePath('parents/$_parentUid/children/$_childId/location', data);
-            _rtdbClient.updatePath('devices/$_deviceId/location', data);
-            _rtdbClient.updatePath('devices/$_pairingCode/location', data);
           }
         },
       );
     }
     batteryService.startMonitoring(
-      pairingCode: _pairingCode,
+      deviceId: _deviceId,
       onUpdateToParent: (data) {
         if (_parentUid != null && _childId != null) {
           _rtdbClient.updatePath('parents/$_parentUid/children/$_childId/telemetry/battery', data);
-          _rtdbClient.updatePath('devices/$_deviceId/telemetry/battery', data);
-          _rtdbClient.updatePath('devices/$_pairingCode/telemetry/battery', data);
         }
       },
     );
@@ -579,7 +598,7 @@ class ChildViewModel extends ChangeNotifier {
           } else if (cmdLower == 'stopaudio' || cmdLower == 'stopaudiostream') {
             await audioStreamService.stopAudioStream(_deviceId);
           } else if (cmdLower == 'synclocation') {
-            await locationService.syncCurrentLocation(_pairingCode);
+            await locationService.syncCurrentLocation(_deviceId);
           }
         } catch (e) {
           commandSuccess = false;
@@ -733,7 +752,7 @@ class ChildViewModel extends ChangeNotifier {
   void toggleLocation(bool value) {
     _locationEnabled = value;
     if (_locationEnabled && _isPaired) {
-      locationService.startTracking(pairingCode: _pairingCode);
+      locationService.startTracking(deviceId: _deviceId);
     } else {
       locationService.stopTracking();
     }
@@ -755,7 +774,7 @@ class ChildViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Unlinks child device while retaining its permanent account pairing code.
+  /// Unlinks the child device and publishes a fresh one-time pairing code.
   Future<void> unlinkDevice() async {
     locationService.stopTracking();
     batteryService.stopMonitoring();
@@ -768,23 +787,22 @@ class ChildViewModel extends ChangeNotifier {
 
     final oldParentUid = _parentUid;
     await FirebaseDatabase.instance.ref().update({
-      if (oldParentUid != null && oldParentUid != _accountUid)
+      if (oldParentUid != null)
         'parents/$oldParentUid/children/$_deviceId': null,
       'devices/$_deviceId/parentUid': null,
       'devices/$_deviceId/status': 'unpaired',
       'devices/$_deviceId/isPaired': false,
-      'devices/$_pairingCode/parentUid': null,
-      'devices/$_pairingCode/status': 'unpaired',
-      'devices/$_pairingCode/isPaired': false,
+      'devices/$_deviceId/pairingCode': null,
     });
 
     _parentUid = _accountUid;
     _isPaired = false;
     await _publishPendingBind();
+    _startPairingCheckTimer();
     notifyListeners();
   }
 
-  /// Clears the pairing without deleting its permanent account code.
+  /// Clears the pairing without deleting the stable account device record.
   Future<void> deleteChildDevice(String deviceCode) async {
     if (deviceCode != _deviceId && deviceCode != _pairingCode) {
       throw ArgumentError.value(deviceCode, 'deviceCode', 'Not this child device.');
@@ -794,7 +812,7 @@ class ChildViewModel extends ChangeNotifier {
 
   String _generateFlashGetCode() {
     const chars = '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-    final rand = Random();
+    final rand = Random.secure();
     final randomPart = List.generate(6, (index) => chars[rand.nextInt(chars.length)]).join();
     return 'FG-$randomPart';
   }

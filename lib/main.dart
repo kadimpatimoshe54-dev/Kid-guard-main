@@ -111,11 +111,11 @@ class _KidGuardAppState extends State<KidGuardApp> {
   }
 
   Future<void> _onSignOut() async {
-    await _authService.signOut();
     _childViewModel?.dispose();
     _parentViewModel?.dispose();
     _childViewModel = null;
     _parentViewModel = null;
+    await _authService.signOut();
     setState(() {
       _isAuthenticated = false;
       _currentRole = null;
@@ -165,7 +165,7 @@ class _KidGuardAppState extends State<KidGuardApp> {
       );
     }
 
-    // Step 3A: Parent Dashboard Console with 4-Digit Bind Code Pairing
+    // Step 3A: Parent dashboard using one-time pairing codes.
     if (_currentRole == 'parent') {
       if (_parentViewModel == null) return const SizedBox.shrink();
       return ParentDashboardScreen(
@@ -175,7 +175,7 @@ class _KidGuardAppState extends State<KidGuardApp> {
       );
     }
 
-    // Step 3B: Child Protection Client with 4-Digit Code Generator
+    // Step 3B: Child protection client with one-time code generation.
     if (_childViewModel == null) return const SizedBox.shrink();
     return Scaffold(
       body: ChildHomeScreen(viewModel: _childViewModel!),

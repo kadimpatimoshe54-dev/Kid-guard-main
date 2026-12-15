@@ -1,143 +1,219 @@
 import 'dart:math';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/foundation.dart';
+import '../../../auth/auth_service.dart';
 
 class PairingCodeService {
-  static const int codeLength = 4;
-  static const int codeValidityMinutes = 5; // Code expires in 5 minutes
-  static const String tag = "PairingCodeService";
+  static const int codeLength = 6;
+  static const String tag = 'PairingCodeService';
+  static const String _characters = '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
-  /// Generates a cryptographically secure 4-digit numeric binding code.
+  /// Generates a cryptographically secure, one-time FG pairing code.
   static String generateCode() {
-    final rand = Random.secure();
-    final digits = List.generate(codeLength, (_) => rand.nextInt(10));
-    return digits.join();
+    final random = Random.secure();
+    final suffix = List.generate(
+      codeLength,
+      (_) => _characters[random.nextInt(_characters.length)],
+    ).join();
+    return 'FG-$suffix';
   }
 
-  /// Creates child device binding node with expiration timestamp.
+  /// Creates a pending code and publishes its temporary aliases.
   static Future<String?> createChildBinding({
     required String deviceId,
     required String uid,
   }) async {
     try {
-      final db = FirebaseDatabase.instance.ref();
-      final code = generateCode();
-      final now = DateTime.now().millisecondsSinceEpoch;
-      final expiresAt = now + (codeValidityMinutes * 60 * 1000);
+      final user = await AuthService().ensureAuthenticatedUser();
+      if (user.uid != uid || deviceId != 'DEV_${uid.toUpperCase()}') {
+        throw StateError('The stable device ID must belong to the signed-in child.');
+      }
 
-      await db.child('devices').child(deviceId).set({
-        'bindingCode': code,
-        'childUid': uid,
-        'status': 'pending_parent_bind',
-        'createdAt': now,
-        'expiresAt': expiresAt,
-      });
+      final database = FirebaseDatabase.instance;
+      final root = database.ref();
+      final stableSnapshot = await root.child('devices/$deviceId').get();
+      final stable = stableSnapshot.value;
+      if (stable is Map && stable['parentUid'] is String &&
+          (stable['parentUid'] as String).isNotEmpty) {
+        throw StateError('The child device is already paired.');
+      }
 
-      debugPrint("$tag: Successfully generated pairing code $code for device $deviceId");
-      return code;
-    } catch (e) {
-      debugPrint("$tag: Error creating child binding: $e");
-      return null;
-    }
-  }
-
-  /// Finds Device ID dynamically by matching the 4-digit code entered by parent.
-  static Future<String?> findDeviceIdByCode(String enteredCode) async {
-    try {
-      final db = FirebaseDatabase.instance.ref();
-      final snapshot = await db.child('devices').get();
-
-      if (!snapshot.exists || snapshot.value == null) return null;
-
-      final rawValue = snapshot.value;
-      if (rawValue is! Map) return null;
-
-      final devicesMap = Map<String, dynamic>.from(rawValue);
-      final now = DateTime.now().millisecondsSinceEpoch;
-
-      for (var entry in devicesMap.entries) {
-        final deviceId = entry.key;
-        if (entry.value is! Map) continue;
-        final data = Map<String, dynamic>.from(entry.value as Map);
-        
-        final validCode = data['bindingCode'] as String?;
-        final expiresAt = (data['expiresAt'] as num?)?.toInt() ?? 0;
-        final status = data['status'] as String?;
-
-        // Check if code matches, is not null, hasn't expired, and is pending bind
-        if (validCode == enteredCode && status == 'pending_parent_bind') {
-          if (now <= expiresAt) {
-            debugPrint("$tag: Valid device found for code: $deviceId");
-            return deviceId;
-          } else {
-            debugPrint("$tag: Pairing code expired for device: $deviceId");
+      final pendingSnapshot = await root
+          .child('pending_binds')
+          .orderByChild('childUid')
+          .equalTo(uid)
+          .get();
+      final pending = pendingSnapshot.value;
+      if (pending is Map) {
+        for (final entry in pending.entries) {
+          final code = entry.key.toString();
+          if (entry.value is! Map) continue;
+          final record = Map<String, dynamic>.from(entry.value as Map);
+          if (record['status'] == 'pending_bind' &&
+              record['deviceId'] == deviceId &&
+              record['pairingCode'] == code) {
+            return code;
+          }
+          if (record['childUid'] == uid) {
+            await root.update({
+              'pending_binds/$code': null,
+              'devices/$code': null,
+            });
           }
         }
       }
-      return null;
-    } catch (e) {
-      debugPrint("$tag: Error finding device by code: $e");
+
+      for (var attempt = 0; attempt < 8; attempt++) {
+        final code = generateCode();
+        final reservation = await root.child('pending_binds/$code').runTransaction(
+          (currentValue) => currentValue == null
+              ? Transaction.success({
+                  'deviceId': deviceId,
+                  'childId': deviceId,
+                  'childUid': uid,
+                  'pairingCode': code,
+                  'status': 'pending_bind',
+                  'createdAt': DateTime.now().millisecondsSinceEpoch,
+                })
+              : Transaction.abort(),
+          applyLocally: false,
+        );
+        if (!reservation.committed) continue;
+
+        try {
+          await root.update({
+            'devices/$deviceId/deviceId': deviceId,
+            'devices/$deviceId/childId': deviceId,
+            'devices/$deviceId/childUid': uid,
+            'devices/$deviceId/pairingCode': code,
+            'devices/$deviceId/status': 'pending_bind',
+            'user_pairing_codes/$uid': code,
+          });
+        } catch (_) {
+          await root.child('pending_binds/$code').remove();
+          rethrow;
+        }
+        return code;
+      }
+      throw StateError('Unable to reserve a unique pairing code.');
+    } catch (error) {
+      debugPrint('$tag: Error creating child binding: $error');
       return null;
     }
   }
 
-  /// Binds parent to the child device using verified 4-digit code.
+  /// Resolves an unused FG code to its stable device ID.
+  static Future<String?> findDeviceIdByCode(String enteredCode) async {
+    try {
+      final code = enteredCode.trim().toUpperCase();
+      if (!RegExp(r'^FG-[A-Z0-9]{6}$').hasMatch(code)) return null;
+      final snapshot =
+          await FirebaseDatabase.instance.ref('pending_binds/$code').get();
+      final raw = snapshot.value;
+      if (raw is! Map) return null;
+      final record = Map<String, dynamic>.from(raw);
+      if (record['status'] != 'pending_bind' ||
+          record['pairingCode'] != code ||
+          record['deviceId'] is! String) {
+        return null;
+      }
+      return record['deviceId'] as String;
+    } catch (error) {
+      debugPrint('$tag: Error finding device by code: $error');
+      return null;
+    }
+  }
+
+  /// Claims a pending code and removes all temporary code records atomically.
   static Future<bool> bindParentToDevice({
     required String deviceId,
     required String parentUid,
     required String enteredCode,
   }) async {
     try {
-      final db = FirebaseDatabase.instance.ref();
-      final snapshot = await db.child('devices').child(deviceId).get();
+      final user = await AuthService().ensureAuthenticatedUser();
+      if (user.uid != parentUid) {
+        throw StateError('The parent UID must match the signed-in account.');
+      }
+      final code = enteredCode.trim().toUpperCase();
+      if (!RegExp(r'^FG-[A-Z0-9]{6}$').hasMatch(code)) return false;
 
-      if (!snapshot.exists || snapshot.value == null) return false;
-
-      final rawValue = snapshot.value;
-      if (rawValue is! Map) return false;
-
-      final data = Map<String, dynamic>.from(rawValue);
-      final validCode = data['bindingCode'] as String?;
-      final expiresAt = (data['expiresAt'] as num?)?.toInt() ?? 0;
-      final now = DateTime.now().millisecondsSinceEpoch;
-
-      // Validate code and expiration
-      if (validCode == null || validCode != enteredCode || now > expiresAt) {
-        debugPrint("$tag: Invalid or expired pairing code attempt.");
+      final database = FirebaseDatabase.instance;
+      final pendingRef = database.ref('pending_binds/$code');
+      final snapshot = await pendingRef.get();
+      if (snapshot.value is! Map) return false;
+      final record = Map<String, dynamic>.from(snapshot.value as Map);
+      final childUid = record['childUid']?.toString();
+      if (record['deviceId'] != deviceId ||
+          deviceId != 'DEV_${childUid?.toUpperCase()}' ||
+          record['pairingCode'] != code ||
+          record['status'] != 'pending_bind' ||
+          childUid == null ||
+          childUid.isEmpty) {
         return false;
       }
 
-      // Update device binding status and clear binding code for security
-      await db.child('devices').child(deviceId).update({
-        'parentUid': parentUid,
-        'status': 'bound',
-        'boundAt': ServerValue.timestamp,
-        'bindingCode': null, // One-time use security cleanup
-        'expiresAt': null,
-      });
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final claim = await pendingRef.runTransaction((currentValue) {
+        if (currentValue is! Map) return Transaction.abort();
+        final current = Map<String, dynamic>.from(currentValue);
+        if (current['status'] != 'pending_bind' ||
+            current['parentUid'] != null ||
+            current['childUid'] != childUid ||
+            current['deviceId'] != deviceId ||
+            current['pairingCode'] != code) {
+          return Transaction.abort();
+        }
+        return Transaction.success({
+          ...current,
+          'status': 'paired',
+          'parentUid': parentUid,
+          'pairedAt': now,
+        });
+      }, applyLocally: false);
+      if (!claim.committed) return false;
 
-      // Map device under parent's profile
-      await db.child('parents').child(parentUid).child('devices').child(deviceId).set({
-        'boundAt': ServerValue.timestamp,
+      final payload = <String, dynamic>{
         'deviceId': deviceId,
+        'childId': deviceId,
+        'childUid': childUid,
+        'parentUid': parentUid,
+        'status': 'paired',
+        'isPaired': true,
+        'pairedAt': now,
+        'deviceModelName': record['deviceModelName'] ?? 'Child Device',
+      };
+      await database.ref().update({
+        'devices/$deviceId/deviceId': deviceId,
+        'devices/$deviceId/childId': deviceId,
+        'devices/$deviceId/childUid': childUid,
+        'devices/$deviceId/parentUid': parentUid,
+        'devices/$deviceId/status': 'paired',
+        'devices/$deviceId/isPaired': true,
+        'devices/$deviceId/pairedAt': now,
+        'devices/$deviceId/deviceModelName': payload['deviceModelName'],
+        'devices/$deviceId/pairingCode': null,
+        'parents/$parentUid/children/$deviceId': payload,
+        'pending_binds/$code': null,
+        'pairings/$code': null,
+        'user_pairing_codes/$childUid': null,
+        'devices/$code': null,
       });
-
-      debugPrint("$tag: Successfully bound parent $parentUid to device $deviceId");
       return true;
-    } catch (e) {
-      debugPrint("$tag: Error during parent device binding: $e");
+    } catch (error) {
+      debugPrint('$tag: Error during parent device binding: $error');
       return false;
     }
   }
 
-  /// Convenience method: Resolves device by code and binds in a single operation
+  /// Resolves and claims a code in one operation.
   static Future<bool> bindParentByCode({
     required String parentUid,
     required String enteredCode,
   }) async {
     final deviceId = await findDeviceIdByCode(enteredCode);
     if (deviceId == null) return false;
-    return await bindParentToDevice(
+    return bindParentToDevice(
       deviceId: deviceId,
       parentUid: parentUid,
       enteredCode: enteredCode,

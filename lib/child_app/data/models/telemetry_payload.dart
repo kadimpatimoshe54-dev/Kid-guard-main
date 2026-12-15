@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-/// GPS Location payload matching Firebase RTDB path /devices/{pairingCode}/location
+/// GPS Location payload matching Firebase RTDB path /devices/{deviceId}/location
 class LocationPayload {
   final double latitude;
   final double longitude;
@@ -38,7 +38,7 @@ class LocationPayload {
   );
 }
 
-/// Call Log Item payload matching Firebase RTDB path /devices/{pairingCode}/callLogs
+/// Call Log Item payload matching Firebase RTDB path /devices/{deviceId}/callLogs
 class CallLogPayload {
   final String id;
   final String name;
@@ -75,7 +75,7 @@ class CallLogPayload {
   );
 }
 
-/// App Usage Item payload matching Firebase RTDB path /devices/{pairingCode}/appUsage
+/// App Usage Item payload matching Firebase RTDB path /devices/{deviceId}/appUsage
 class AppUsagePayload {
   final String id;
   final String appName;
@@ -124,7 +124,7 @@ class AppUsagePayload {
   );
 }
 
-/// Notification Item payload matching Firebase RTDB path /devices/{pairingCode}/notifications
+/// Notification Item payload matching Firebase RTDB path /devices/{deviceId}/notifications
 class NotificationPayload {
   final String id;
   final String appName;

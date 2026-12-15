@@ -45,7 +45,7 @@ class BatteryService {
 
   StreamSubscription<BatteryState>? _batteryStateSubscription;
   Timer? _periodicPollTimer;
-  String _currentPairingCode = '';
+  String _currentDeviceId = '';
 
   int? _batteryLevel;
   BatteryState _batteryState = BatteryState.unknown;
@@ -72,12 +72,12 @@ class BatteryService {
 
   /// Starts real-time hardware battery monitoring and periodic RTDB sync
   Future<void> startMonitoring({
-    required String pairingCode,
+    required String deviceId,
     void Function(Map<String, dynamic> data)? onUpdateToParent,
     Duration pollInterval = const Duration(seconds: 30),
   }) async {
     this.onUpdateToParent = onUpdateToParent;
-    _currentPairingCode = pairingCode.trim();
+    _currentDeviceId = deviceId.trim();
 
     // 1. Fetch immediate initial real hardware battery reading
     try {
@@ -178,19 +178,19 @@ class BatteryService {
 
   /// Pushes real telemetry data instantly to Firebase RTDB
   Future<bool> _dispatchTelemetry() async {
-    if (_batteryLevel == null || _currentPairingCode.isEmpty) return false;
+    if (_batteryLevel == null || _currentDeviceId.isEmpty) return false;
 
     try {
       final data = _buildTelemetryData();
       onBatteryUpdated?.call(data);
 
       final success = await _rtdbClient.updatePath(
-        'devices/$_currentPairingCode/telemetry/battery',
+        'devices/$_currentDeviceId/telemetry/battery',
         data.toJson(),
       );
 
       await _rtdbClient.updatePath(
-        'devices/$_currentPairingCode/telemetry',
+        'devices/$_currentDeviceId/telemetry',
         {
           'batteryLevel': data.level,
           'isCharging': data.isCharging,

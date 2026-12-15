@@ -186,47 +186,40 @@ class ParentViewModel extends ChangeNotifier {
   }
 
   // ========================================================================
-  // 1. 4-DIGIT BIND CODE VERIFICATION & CLAIM
+  // 1. One-time bind code verification and claim
   // ========================================================================
 
-  /// Queries Firebase RTDB at `/devices/{cleanCode}` to verify presence and status
+  /// Queries the temporary pending-bind record for an unused code.
   Future<Map<String, dynamic>> verifyPairingCode(String code) async {
     final cleanCode = code.trim().toUpperCase();
-    if (cleanCode.length < 4) {
-      return {'valid': false, 'error': 'Pairing code must be at least 4 characters.'};
+    if (!RegExp(r'^FG-[A-Z0-9]{6}$').hasMatch(cleanCode)) {
+      return {'valid': false, 'error': 'Enter a valid FG-XXXXXX pairing code.'};
     }
 
     try {
-      var data = await _rtdbClient.getPath('devices/$cleanCode');
-      String resolvedCode = cleanCode;
-
-      // Also try with FG- prefix if not found
-      if (data == null || data is! Map<String, dynamic>) {
-        final altData = await _rtdbClient.getPath('devices/FG-$cleanCode');
-        if (altData is Map<String, dynamic>) {
-          data = altData;
-          resolvedCode = 'FG-$cleanCode';
-        }
-      }
-
-      // Also try pure numeric if letters were included
-      final numOnly = cleanCode.replaceAll(RegExp(r'\D'), '');
-      if ((data == null || data is! Map<String, dynamic>) && numOnly.isNotEmpty) {
-        final numData = await _rtdbClient.getPath('devices/$numOnly');
-        if (numData is Map<String, dynamic>) {
-          data = numData;
-          resolvedCode = numOnly;
-        }
-      }
-
-      if (data == null || data is! Map<String, dynamic>) {
+      final rawData = await _rtdbClient.getPath('pending_binds/$cleanCode');
+      if (rawData is! Map) {
         return {
           'valid': false,
-          'error': 'No active child device found matching code "$cleanCode" in Firebase RTDB.',
+          'error': 'This code is invalid, expired, or has already been used.',
         };
       }
-
-      return _parseVerificationData(resolvedCode, data);
+      final data = Map<String, dynamic>.from(rawData);
+      final isUnused = data['status'] == 'pending_bind';
+      final isRetryForClaimingParent =
+          data['status'] == 'paired' && data['parentUid'] == parentUid;
+      if ((!isUnused && !isRetryForClaimingParent) ||
+          data['pairingCode'] != cleanCode ||
+          data['deviceId'] is! String ||
+          !(data['deviceId'] as String).startsWith('DEV_') ||
+          data['childUid'] is! String ||
+          data['deviceId'] != 'DEV_${(data['childUid'] as String).toUpperCase()}') {
+        return {
+          'valid': false,
+          'error': 'This code is invalid, expired, or has already been used.',
+        };
+      }
+      return _parseVerificationData(cleanCode, data);
     } catch (e) {
       return {
         'valid': false,
@@ -236,7 +229,7 @@ class ParentViewModel extends ChangeNotifier {
   }
 
   Map<String, dynamic> _parseVerificationData(String code, Map<String, dynamic> data) {
-    final status = data['status']?.toString() ?? 'pending';
+    const status = 'pending_bind';
     final model = data['deviceModelName']?.toString() ??
         data['deviceName']?.toString() ??
         data['telemetry']?['deviceModelName']?.toString() ??
@@ -254,7 +247,7 @@ class ParentViewModel extends ChangeNotifier {
       'batteryLevel': battery,
       'status': status,
       'platform': data['platform'] ?? 'android',
-      'rtdbPath': '/devices/$code',
+      'rtdbPath': '/pending_binds/$code',
     };
   }
 
@@ -270,86 +263,107 @@ class ParentViewModel extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final pairingSnapshot =
-          await FirebaseDatabase.instance.ref('devices/$cleanCode').get();
-      final rawPairingData = pairingSnapshot.value;
-      if (rawPairingData is! Map) {
-        throw StateError('The pairing code does not contain a device record.');
+      if (!RegExp(r'^FG-[A-Z0-9]{6}$').hasMatch(cleanCode)) {
+        throw StateError('Enter a valid FG-XXXXXX pairing code.');
       }
-      final pairingData = Map<String, dynamic>.from(rawPairingData);
-      final deviceId = (pairingData['deviceId'] ?? pairingData['childId'])
-          ?.toString()
-          .trim();
+      final pendingRef = FirebaseDatabase.instance.ref('pending_binds/$cleanCode');
+      final pairingSnapshot = await pendingRef.get();
+      if (pairingSnapshot.value is! Map) {
+        throw StateError('This pairing code is invalid or has already been used.');
+      }
+      final pairingData =
+          Map<String, dynamic>.from(pairingSnapshot.value as Map);
+      final deviceId = pairingData['deviceId']?.toString().trim();
       if (deviceId == null || deviceId.isEmpty || deviceId.contains('/')) {
         throw StateError('The pairing code is missing a valid stable deviceId.');
       }
       final childUid = pairingData['childUid']?.toString();
+      final isUnused = pairingData['status'] == 'pending_bind';
+      final isRetryForClaimingParent =
+          pairingData['status'] == 'paired' &&
+              pairingData['parentUid'] == user.uid;
+      if ((!isUnused && !isRetryForClaimingParent) ||
+          pairingData['pairingCode'] != cleanCode ||
+          childUid == null ||
+          childUid.isEmpty ||
+          deviceId != 'DEV_${childUid.toUpperCase()}') {
+        throw StateError('This pairing code is invalid or has already been used.');
+      }
 
       final now = DateTime.now().millisecondsSinceEpoch;
       final payload = <String, dynamic>{
         'deviceId': deviceId,
+        'childId': deviceId,
         'status': 'paired',
         'isPaired': true,
         'pairedAt': now,
-        'pairingCode': cleanCode,
         'parentUid': user.uid,
-        if (childUid != null && childUid.isNotEmpty) 'childUid': childUid,
+        'childUid': childUid,
+        'deviceModelName': customLabel?.trim().isNotEmpty == true
+            ? customLabel!.trim()
+            : pairingData['deviceModelName']?.toString() ?? 'Child Device',
       };
 
-      if (customLabel != null && customLabel.trim().isNotEmpty) {
-        payload['deviceModelName'] = customLabel.trim();
-      }
-
-      final parentBinding = await FirebaseDatabase.instance
-          .ref('devices/$cleanCode/parentUid')
-          .runTransaction((currentValue) {
-        if (currentValue == null || currentValue == user.uid) {
-          return Transaction.success(user.uid);
-        }
-        return Transaction.abort();
-      }, applyLocally: false);
-      if (!parentBinding.committed || parentBinding.snapshot.value != user.uid) {
-        throw StateError('This device is already bound to another parent.');
-      }
-
-      // Enforce 1-device limit: unpair all existing first
-      for (final oldDev in _devices) {
-        if (oldDev.pairingCode != cleanCode) {
-          await FirebaseDatabase.instance.ref().update({
-            'parents/$parentUid/children/${oldDev.deviceId}': null,
-            'devices/${oldDev.deviceId}/parentUid': null,
-            'devices/${oldDev.deviceId}/status': 'unpaired',
-            'devices/${oldDev.deviceId}/isPaired': false,
-            'devices/${oldDev.pairingCode}/parentUid': null,
-            'devices/${oldDev.pairingCode}/status': 'unpaired',
-            'devices/${oldDev.pairingCode}/isPaired': false,
-            'pairings/${oldDev.pairingCode}': null,
+      final alreadyClaimedByThisParent =
+          pairingData['status'] == 'paired' &&
+              pairingData['parentUid'] == user.uid;
+      if (!alreadyClaimedByThisParent) {
+        final claim = await pendingRef.runTransaction((currentValue) {
+          if (currentValue is! Map) return Transaction.abort();
+          final current = Map<String, dynamic>.from(currentValue);
+          final stillPending = current['status'] == 'pending_bind' &&
+              current['parentUid'] == null &&
+              current['childUid'] == childUid &&
+              current['deviceId'] == deviceId &&
+              current['pairingCode'] == cleanCode;
+          if (!stillPending) return Transaction.abort();
+          return Transaction.success({
+            ...current,
+            'status': 'paired',
+            'parentUid': user.uid,
+            'pairedAt': now,
           });
+        }, applyLocally: false);
+        if (!claim.committed) {
+          throw StateError('This pairing code has already been claimed.');
         }
       }
-      _devices.clear();
 
+      // Enforce the existing one-device-per-parent behavior.
       final updates = <String, Object?>{};
-      for (final node in <String>{cleanCode, deviceId}) {
-        for (final entry in payload.entries) {
-          updates['devices/$node/${entry.key}'] = entry.value;
-        }
+      for (final oldDevice in _devices) {
+        if (oldDevice.deviceId == deviceId) continue;
+        updates['parents/$parentUid/children/${oldDevice.deviceId}'] = null;
+        updates['devices/${oldDevice.deviceId}/parentUid'] = null;
+        updates['devices/${oldDevice.deviceId}/status'] = 'unpaired';
+        updates['devices/${oldDevice.deviceId}/isPaired'] = false;
       }
-      updates['pairings/$cleanCode'] = payload;
+      updates['devices/$deviceId/deviceId'] = deviceId;
+      updates['devices/$deviceId/childId'] = deviceId;
+      updates['devices/$deviceId/childUid'] = childUid;
+      updates['devices/$deviceId/parentUid'] = user.uid;
+      updates['devices/$deviceId/status'] = 'paired';
+      updates['devices/$deviceId/isPaired'] = true;
+      updates['devices/$deviceId/pairedAt'] = now;
+      updates['devices/$deviceId/deviceModelName'] = payload['deviceModelName'];
+      updates['devices/$deviceId/pairingCode'] = null;
       updates['parents/${user.uid}/children/$deviceId'] = payload;
+      updates['pending_binds/$cleanCode'] = null;
+      updates['pairings/$cleanCode'] = null;
+      updates['user_pairing_codes/$childUid'] = null;
+      updates['devices/$cleanCode'] = null;
       await FirebaseDatabase.instance.ref().update(updates);
 
-      final stableSnapshot =
-          await FirebaseDatabase.instance.ref('devices/$deviceId').get();
+      final stableSnapshot = await FirebaseDatabase.instance.ref('devices/$deviceId').get();
       final stableData = stableSnapshot.value is Map
           ? Map<String, dynamic>.from(stableSnapshot.value as Map)
           : <String, dynamic>{};
       final newDevice = ChildDevice.fromMap(deviceId, {
-        ...pairingData,
         ...stableData,
         ...payload,
       });
 
+      _devices.clear();
       _devices.add(newDevice);
       _selectedDevice = newDevice;
       _isLoading = false;
@@ -364,7 +378,7 @@ class ParentViewModel extends ChangeNotifier {
   }
 
   // ========================================================================
-  // 2. REAL-TIME FIREBASE RTDB TELEMETRY SYNC (`/devices/{pairingCode}`)
+  // 2. Real-time telemetry sync through the stable deviceId.
   // ========================================================================
 
   /// Continuously polls live telemetry for all paired devices from Firebase RTDB
@@ -377,12 +391,11 @@ class ParentViewModel extends ChangeNotifier {
       for (int i = 0; i < _devices.length; i++) {
         final dev = _devices[i];
         try {
-          final telemetryKey = dev.deviceId.isNotEmpty ? dev.deviceId : dev.pairingCode;
-          final data = await _rtdbClient.getPath('devices/$telemetryKey');
+          final data = await _rtdbClient.getPath('devices/${dev.deviceId}');
           if (data is Map<String, dynamic>) {
-            final updated = ChildDevice.fromMap(telemetryKey, data);
+            final updated = ChildDevice.fromMap(dev.deviceId, data);
             _devices[i] = updated;
-            if (_selectedDevice?.pairingCode == dev.pairingCode) {
+            if (_selectedDevice?.deviceId == dev.deviceId) {
               _selectedDevice = updated;
             }
             if (dev.isOnline && !updated.isOnline) {
@@ -409,13 +422,10 @@ class ParentViewModel extends ChangeNotifier {
     if (_selectedDevice == null) return;
     try {
       final selected = _selectedDevice!;
-      final telemetryKey = selected.deviceId.isNotEmpty
-          ? selected.deviceId
-          : selected.pairingCode;
-      final data = await _rtdbClient.getPath('devices/$telemetryKey');
+      final data = await _rtdbClient.getPath('devices/${selected.deviceId}');
       if (data is Map<String, dynamic>) {
-        final updated = ChildDevice.fromMap(telemetryKey, data);
-        final idx = _devices.indexWhere((d) => d.pairingCode == selected.pairingCode);
+        final updated = ChildDevice.fromMap(selected.deviceId, data);
+        final idx = _devices.indexWhere((d) => d.deviceId == selected.deviceId);
         if (idx >= 0) _devices[idx] = updated;
         _selectedDevice = updated;
         notifyListeners();
@@ -428,11 +438,11 @@ class ParentViewModel extends ChangeNotifier {
   // ========================================================================
 
   /// Triggers immediate hardware GPS fix update from child device
-  Future<bool> refreshGpsLocation(String pairingCode) async {
+  Future<bool> refreshGpsLocation(String deviceId) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final deviceId = _resolveDeviceId(pairingCode);
+    final stableDeviceId = _resolveDeviceId(deviceId);
     final ok = await _rtdbClient.sendControlCommand(
-      deviceId,
+      stableDeviceId,
       {
         'command': 'syncLocation',
         'commandId': 'cmd_${now}_gps',
@@ -498,7 +508,7 @@ class ParentViewModel extends ChangeNotifier {
 
   String _resolveDeviceId(String id) {
     for (final device in _devices) {
-      if (device.deviceId == id || device.pairingCode == id) {
+      if (device.deviceId == id) {
         return device.deviceId.isNotEmpty ? device.deviceId : id;
       }
     }
@@ -509,7 +519,7 @@ class ParentViewModel extends ChangeNotifier {
     final normalizedId = id.trim();
     ChildDevice? knownDevice;
     for (final device in _devices) {
-      if (device.pairingCode == normalizedId || device.deviceId == normalizedId) {
+      if (device.deviceId == normalizedId) {
         knownDevice = device;
         break;
       }
@@ -534,11 +544,11 @@ class ParentViewModel extends ChangeNotifier {
   }
 
   /// Plays alarm / loud siren on child phone
-  Future<bool> playSirenOnChildDevice(String pairingCode) async {
+  Future<bool> playSirenOnChildDevice(String deviceId) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final deviceId = _resolveDeviceId(pairingCode);
+    final stableDeviceId = _resolveDeviceId(deviceId);
     return await _rtdbClient.updatePath(
-      'devices/$deviceId/control',
+      'devices/$stableDeviceId/control',
       {
         'command': 'playSiren',
         'commandId': 'cmd_${now}_siren',
@@ -552,9 +562,9 @@ class ParentViewModel extends ChangeNotifier {
   }
 
   /// Sends a generic remote command to child device
-  Future<bool> sendRemoteCommand(String pairingCode, String command, [Map<String, dynamic>? extra]) async {
+  Future<bool> sendRemoteCommand(String deviceId, String command, [Map<String, dynamic>? extra]) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final deviceId = _resolveDeviceId(pairingCode);
+    final stableDeviceId = _resolveDeviceId(deviceId);
     final payload = {
       'command': command,
       'commandId': 'cmd_${now}_$command',
@@ -565,34 +575,31 @@ class ParentViewModel extends ChangeNotifier {
       'parentUid': parentUid,
       'deviceId': deviceId,
     };
-    return await _rtdbClient.sendControlCommand(deviceId, payload);
+    return await _rtdbClient.sendControlCommand(stableDeviceId, payload);
   }
 
   /// Unlinks child device
-  Future<void> unpairDevice(String pairingCode) async {
-    final deviceIndex = _devices.indexWhere((d) => d.pairingCode == pairingCode);
+  Future<void> unpairDevice(String deviceId) async {
+    final deviceIndex = _devices.indexWhere((d) => d.deviceId == deviceId);
     final ChildDevice? device = deviceIndex >= 0 ? _devices[deviceIndex] : null;
 
-    final deviceId = device?.deviceId ?? pairingCode;
-    await _webRtcService.stopCameraStream(deviceId);
-    await _webRtcService.stopScreenMirror(device?.deviceId ?? pairingCode);
-    await _webRtcService.stopAudioStream(deviceId);
-    _stopAllParentViewingSessions(deviceId);
+    final stableDeviceId = device?.deviceId ?? deviceId;
+    await _webRtcService.stopCameraStream(stableDeviceId);
+    await _webRtcService.stopScreenMirror(stableDeviceId);
+    await _webRtcService.stopAudioStream(stableDeviceId);
+    _stopAllParentViewingSessions(stableDeviceId);
 
     final updates = <String, Object?>{
       if (device != null) 'parents/$parentUid/children/${device.deviceId}': null,
-      'devices/$deviceId/parentUid': null,
-      'devices/$deviceId/status': 'unpaired',
-      'devices/$deviceId/isPaired': false,
-      'devices/$pairingCode/parentUid': null,
-      'devices/$pairingCode/status': 'unpaired',
-      'devices/$pairingCode/isPaired': false,
-      'pairings/$pairingCode': null,
+      'devices/$stableDeviceId/parentUid': null,
+      'devices/$stableDeviceId/status': 'unpaired',
+      'devices/$stableDeviceId/isPaired': false,
+      'devices/$stableDeviceId/pairingCode': null,
     };
     await FirebaseDatabase.instance.ref().update(updates);
 
     if (device != null) _devices.removeAt(deviceIndex);
-    if (_selectedDevice?.pairingCode == pairingCode) {
+    if (_selectedDevice?.deviceId == stableDeviceId) {
       _selectedDevice = _devices.isNotEmpty ? _devices.first : null;
     }
     notifyListeners();

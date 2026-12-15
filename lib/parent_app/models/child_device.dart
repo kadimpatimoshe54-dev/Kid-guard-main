@@ -13,7 +13,7 @@ class ChildDevice {
   final int? lastSeen;
   final int? heartbeatAt;
 
-  // Real-Time Battery Telemetry (/devices/{pairingCode}/telemetry/battery)
+  // Real-time battery telemetry (/devices/{deviceId}/telemetry/battery)
   final int batteryLevel;
   final bool isCharging;
   final String batteryState; // 'charging', 'discharging', 'full', 'unknown'
@@ -23,7 +23,7 @@ class ChildDevice {
   final bool powerSaveMode;
   final int? batteryUpdatedAt;
 
-  // Real-Time Live Location (/devices/{pairingCode}/location)
+  // Real-time live location (/devices/{deviceId}/location)
   final double latitude;
   final double longitude;
   final double accuracy;
@@ -215,7 +215,7 @@ class ChildDevice {
     final usageList = _parseAppUsage(data['appUsage']);
     final keywordAlertsList = _parseKeywordAlerts(data['keywordAlerts']);
 
-    final code = data['pairingCode']?.toString() ?? key;
+    final code = key;
     final model = data['deviceModelName']?.toString() ??
         data['deviceName']?.toString() ??
         telemetry['deviceModelName']?.toString() ??

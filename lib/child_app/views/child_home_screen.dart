@@ -7,10 +7,12 @@ import 'pairing_display_screen.dart';
 /// Shows protection status and recent alerts only.
 class ChildHomeScreen extends StatefulWidget {
   final ChildViewModel viewModel;
+  final VoidCallback? onSignOut;
 
   const ChildHomeScreen({
     Key? key,
     required this.viewModel,
+    this.onSignOut,
   }) : super(key: key);
 
   @override
@@ -24,7 +26,10 @@ class _ChildHomeScreenState extends State<ChildHomeScreen> {
       animation: widget.viewModel,
       builder: (context, _) {
         if (!widget.viewModel.isPaired) {
-          return PairingDisplayScreen(viewModel: widget.viewModel);
+          return PairingDisplayScreen(
+            viewModel: widget.viewModel,
+            onSignOut: widget.onSignOut,
+          );
         }
 
         final vm = widget.viewModel;
@@ -61,6 +66,15 @@ class _ChildHomeScreenState extends State<ChildHomeScreen> {
                 ),
               ],
             ),
+            actions: widget.onSignOut == null
+                ? null
+                : [
+                    IconButton(
+                      tooltip: 'Sign Out',
+                      icon: const Icon(Icons.logout_rounded),
+                      onPressed: widget.onSignOut,
+                    ),
+                  ],
           ),
           body: SafeArea(
             child: ListView(
@@ -176,7 +190,7 @@ class _ChildHomeScreenState extends State<ChildHomeScreen> {
                 const SizedBox(height: 8),
                 Center(
                   child: Text(
-                    'Linked via pairing code: ${vm.pairingCode}',
+                    'Linked device ID: ${vm.deviceId}',
                     style: const TextStyle(
                       fontSize: 10,
                       color: Color(0xFF9CA3AF),

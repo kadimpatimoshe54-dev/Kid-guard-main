@@ -12,7 +12,7 @@ class LocationService {
   StreamSubscription<Position>? _positionStreamSubscription;
   Timer? _fallbackSyncTimer;
   bool _isRunning = false;
-  String _currentPairingCode = '';
+  String _currentDeviceId = '';
   LocationPayload? _lastLocation;
   String? _lastError;
 
@@ -69,13 +69,13 @@ class LocationService {
 
   /// Starts real-time hardware GPS tracking and continuous RTDB sync
   Future<bool> startTracking({
-    required String pairingCode,
+    required String deviceId,
     void Function(Map<String, dynamic> data)? onUpdateToParent,
     Duration interval = const Duration(seconds: 15),
   }) async {
-    final cleanCode = pairingCode.trim();
-    if (cleanCode.isEmpty) return false;
-    _currentPairingCode = cleanCode;
+    final cleanDeviceId = deviceId.trim();
+    if (cleanDeviceId.isEmpty || cleanDeviceId.contains('/')) return false;
+    _currentDeviceId = cleanDeviceId;
 
     final hasPermission = await checkAndRequestPermissions();
     if (!hasPermission) return false;
@@ -154,9 +154,9 @@ class LocationService {
     _lastError = null;
     onLocationUpdated?.call(payload);
 
-    if (_currentPairingCode.isNotEmpty) {
+    if (_currentDeviceId.isNotEmpty) {
       await _rtdbClient.updatePath(
-        'devices/$_currentPairingCode/location',
+        'devices/$_currentDeviceId/location',
         payload.toJson(),
       );
       onUpdateToParent?.call(payload.toJson());
@@ -164,8 +164,8 @@ class LocationService {
   }
 
   /// Explicit sync method requested remotely by parent
-  Future<bool> syncCurrentLocation(String pairingCode) async {
-    _currentPairingCode = pairingCode.trim();
+  Future<bool> syncCurrentLocation(String deviceId) async {
+    _currentDeviceId = deviceId.trim();
     try {
       final pos = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.high,

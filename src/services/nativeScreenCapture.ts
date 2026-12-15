@@ -41,7 +41,6 @@ export interface NativeStreamingOptions {
 
 export interface NativeHeartbeatOptions {
   deviceId: string;
-  pairingCode: string;
   uid: string;
   parentUid?: string;
   idToken: string;

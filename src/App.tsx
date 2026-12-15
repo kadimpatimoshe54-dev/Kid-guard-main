@@ -717,24 +717,32 @@ const AppContent: React.FC = () => {
     if (pairingCodeOwnerUidRef.current !== currentUser.uid) {
       pairingCodeOwnerUidRef.current = currentUser.uid;
       setPairingCode('');
+      setChildParentUid('');
     }
   }, [selectedRole, currentUser?.uid]);
 
   useEffect(() => {
-    if (selectedRole !== 'child' || !currentUser || !auth || !childHardwareId || pairingCode) return;
+    if (
+      selectedRole !== 'child' ||
+      !currentUser ||
+      !auth ||
+      !childHardwareId ||
+      childParentUid ||
+      pairingCode
+    ) return;
     let active = true;
     getOrCreateChildPairingCode(currentUser.uid, childHardwareId, deviceModel).then((code) => {
       if (!active) return;
-      setPairingCode(code);
+      setPairingCode(code || '');
       syncDeviceName(childHardwareId, deviceModel).catch(() => {});
     }).catch((error: unknown) => {
       console.error('[KidGuard] Failed to restore the account pairing code:', error);
-      showToast('Unable to load this account’s permanent pairing code.');
+      showToast('Unable to load this account’s pending pairing code.');
     });
     return () => {
       active = false;
     };
-  }, [selectedRole, currentUser?.uid, childHardwareId, deviceModel, pairingCode, showToast]);
+  }, [selectedRole, currentUser?.uid, childHardwareId, deviceModel, childParentUid, pairingCode, showToast]);
 
   useEffect(() => {
     if (selectedRole === 'child' && childHardwareId) {
@@ -746,7 +754,6 @@ const AppContent: React.FC = () => {
     if (
       selectedRole !== 'child' ||
       !childHardwareId ||
-      !pairingCode ||
       Capacitor.getPlatform() !== 'android' ||
       !Capacitor.isPluginAvailable('NativeScreenCapture')
     ) {
@@ -763,7 +770,6 @@ const AppContent: React.FC = () => {
         if (!active || childSessionStoppedRef.current) return;
         await NativeScreenCapture.startHeartbeatService({
           deviceId: childHardwareId,
-          pairingCode,
           uid: credentials.uid,
           parentUid: childParentUid || undefined,
           idToken: credentials.idToken,
@@ -781,7 +787,7 @@ const AppContent: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [selectedRole, pairingCode, childHardwareId, childParentUid]);
+  }, [selectedRole, childHardwareId, childParentUid]);
 
   useEffect(() => {
     if (
@@ -821,7 +827,7 @@ const AppContent: React.FC = () => {
   }, [selectedRole, currentUser?.uid, childHardwareId]);
 
   useEffect(() => {
-    if (selectedRole !== 'child' || !database || !childHardwareId || !pairingCode) return;
+    if (selectedRole !== 'child' || !database || !childHardwareId) return;
     let active = true;
     const restorePairingState = async () => {
       const deviceSnap = await get(ref(database, `devices/${childHardwareId}`));
@@ -829,6 +835,10 @@ const AppContent: React.FC = () => {
       const parentUid = typeof device?.parentUid === 'string' ? device.parentUid : '';
       if (!active || !parentUid) return;
       setChildParentUid(parentUid);
+      if (parentUid) setPairingCode('');
+      if (parentUid && auth.currentUser?.uid) {
+        localStorage.removeItem(`kidguard_locked_pairing_code_${auth.currentUser.uid}`);
+      }
       const parentChildSnap = await get(
         ref(database, `parents/${parentUid}/children/${childHardwareId}`)
       );
@@ -841,7 +851,14 @@ const AppContent: React.FC = () => {
       console.error('[KidGuard] Failed to restore child pairing state:', error);
     });
     const unsubscribe = onValue(ref(database, `devices/${childHardwareId}/parentUid`), (snap) => {
-      setChildParentUid(typeof snap.val() === 'string' ? snap.val() : '');
+      const parentUid = typeof snap.val() === 'string' ? snap.val() : '';
+      setChildParentUid(parentUid);
+      if (parentUid) {
+        setPairingCode('');
+        if (auth.currentUser?.uid) {
+          localStorage.removeItem(`kidguard_locked_pairing_code_${auth.currentUser.uid}`);
+        }
+      }
     });
     const unregisterCleanup = registerChildSessionCleanup(() => unsubscribe());
     return () => {
@@ -849,7 +866,7 @@ const AppContent: React.FC = () => {
       unregisterCleanup();
       unsubscribe();
     };
-  }, [selectedRole, childHardwareId, pairingCode]);
+  }, [selectedRole, childHardwareId]);
 
   useEffect(() => {
     if (selectedRole !== 'child' || !navigator.wakeLock) return;
@@ -971,8 +988,7 @@ const AppContent: React.FC = () => {
             d &&
             d.status !== 'deleted' &&
             d.status !== 'unpaired' &&
-            d.isPaired !== false &&
-            /^FG-/.test(String(d.pairingCode || '').trim().toUpperCase())
+            d.isPaired !== false
         )
       )
     );
@@ -1020,7 +1036,7 @@ const AppContent: React.FC = () => {
   // Child + Parent onDisconnect Presence & Heartbeat
   // ----------------------------------------------------
   useEffect(() => {
-    if (selectedRole !== 'child' || !database || !childHardwareId || !pairingCode) return;
+    if (selectedRole !== 'child' || !database || !childHardwareId) return;
 
     const stopBeat = startHeartbeat(childHardwareId);
     const unregisterCleanup = registerChildSessionCleanup(() => stopBeat());
@@ -1028,7 +1044,7 @@ const AppContent: React.FC = () => {
       unregisterCleanup();
       void stopBeat();
     };
-  }, [selectedRole, childHardwareId, pairingCode]);
+  }, [selectedRole, childHardwareId]);
 
   // ----------------------------------------------------
   // Event Sync (4s throttle) + Steady 20s Heartbeat via syncChildTelemetryRef
@@ -1039,8 +1055,7 @@ const AppContent: React.FC = () => {
         selectedRole !== 'child' ||
         childSessionStoppedRef.current ||
         !database ||
-        !childHardwareId ||
-        !pairingCode
+        !childHardwareId
       ) return;
 
       const now = Date.now();
@@ -1067,7 +1082,6 @@ const AppContent: React.FC = () => {
           childId: childHardwareId,
           deviceName,
           deviceModelName: deviceModel,
-          pairingCode,
           status: 'active',
           platform: 'android',
           online: true,
@@ -1130,7 +1144,6 @@ const AppContent: React.FC = () => {
     [
       selectedRole,
       childHardwareId,
-      pairingCode,
       deviceName,
       deviceModel,
       batteryLevel,
@@ -1167,7 +1180,7 @@ const AppContent: React.FC = () => {
   useEffect(() => {
     if (selectedRole !== 'child') return;
     void runChildTelemetrySync(false);
-  }, [selectedRole, pairingCode, batteryLevel, isCharging, location?.timestamp]);
+  }, [selectedRole, childHardwareId, batteryLevel, isCharging, location?.timestamp]);
 
   useEffect(() => {
     if (selectedRole !== 'child') return;
@@ -1184,7 +1197,7 @@ const AppContent: React.FC = () => {
       unregisterCleanup();
       window.clearInterval(heartbeatTimer);
     };
-  }, [selectedRole, pairingCode, runChildTelemetrySync]);
+  }, [selectedRole, childHardwareId, runChildTelemetrySync]);
 
   const hasPushedActiveRef = useRef(false);
 
@@ -2286,6 +2299,7 @@ const AppContent: React.FC = () => {
   };
 
   const handleCopyPairingCode = () => {
+    if (!pairingCode) return;
     navigator.clipboard?.writeText(pairingCode);
     setCopied(true);
     showToast(`Pairing code ${pairingCode} copied`);
@@ -2295,7 +2309,7 @@ const AppContent: React.FC = () => {
   const handlePairChild = async (code: string, modelName: string) => {
     if (!currentUser) throw new Error('Parent not authenticated');
     const newDevice = await pairChildDevice(currentUser.uid, code, modelName);
-    showToast(`Paired device with code ${code}`);
+    showToast('Paired device. The one-time code has been consumed.');
     return newDevice;
   };
 
@@ -2303,7 +2317,7 @@ const AppContent: React.FC = () => {
     if (!currentUser) return;
     showToast(`Unlinking ${device.deviceModelName}...`);
     const ok = await deleteChildDevice(
-      device.pairingCode || device.deviceId || '',
+      device.deviceId || device.childId || device.pairingCode || '',
       device.childId,
       currentUser.uid
     );
@@ -2705,12 +2719,16 @@ const AppContent: React.FC = () => {
                 <span className="text-[10px] font-extrabold tracking-wider uppercase text-[#91D5AD]">ACTIVE DEVICE</span>
               </div>
 
-              <div className="flex items-center gap-2">
+              {childParentUid ? (
+                <span className="inline-flex items-center gap-1.5 bg-white/10 text-white px-3 py-1 rounded-lg border border-white/15 text-xs">
+                  Paired · {childHardwareId}
+                </span>
+              ) : pairingCode ? (
                 <button
                   onClick={handleCopyPairingCode}
                   className="inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/20 active:scale-95 transition-all text-white px-3 py-1 rounded-lg border border-white/15 text-xs font-mono"
                 >
-                  <span className="text-[11px] text-white/70">Pairing Code:</span>
+                  <span className="text-[11px] text-white/70">One-time code:</span>
                   <span className="font-extrabold text-[#34D399] tracking-wider">{pairingCode}</span>
                   {copied ? (
                     <Check className="w-3.5 h-3.5 text-emerald-300" />
@@ -2718,7 +2736,9 @@ const AppContent: React.FC = () => {
                     <Copy className="w-3.5 h-3.5 text-white/70" />
                   )}
                 </button>
-              </div>
+              ) : (
+                <span className="text-xs text-white/70">Preparing pairing code…</span>
+              )}
             </div>
 
             <div className="mt-4">
@@ -3008,7 +3028,7 @@ const AppContent: React.FC = () => {
                 </div>
                 <div>
                   <p className="text-[11px] font-bold text-[#1D302B]">Background Service Running</p>
-                  <p className="text-[10px] text-[#71807B]">Continuous protection active for {pairingCode}</p>
+                  <p className="text-[10px] text-[#71807B]">Continuous protection active for {childHardwareId}</p>
                 </div>
               </div>
             </div>

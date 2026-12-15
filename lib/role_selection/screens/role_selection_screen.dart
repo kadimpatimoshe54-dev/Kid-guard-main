@@ -106,9 +106,9 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
                     roleKey: 'parent',
                     title: 'I am a Parent',
                     subtitle: 'Parent Monitoring & Control Console',
-                    description: 'Pair with your child\'s device using a 4-digit code. View live GPS location, screen mirroring, camera feeds, call logs, and app usage.',
+                    description: 'Pair with your child\'s device using a one-time FG code. View live GPS location, screen mirroring, camera feeds, call logs, and app usage.',
                     icon: Icons.family_restroom_rounded,
-                    badges: ['Parent Dashboard', 'Pair Device with Code', 'Live GPS & Camera', 'Screen Mirroring'],
+                    badges: ['Parent Dashboard', 'One-Time Pairing Code', 'Live GPS & Camera', 'Screen Mirroring'],
                   ),
                   const SizedBox(height: 16),
 
@@ -117,9 +117,9 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
                     roleKey: 'child',
                     title: 'I am a Child',
                     subtitle: 'Child Protection Companion Client',
-                    description: 'Generates a secure 4-digit pairing code to link with your parent. Runs safe background telemetry for battery, location, and protection services.',
+                    description: 'Generates a secure one-time FG-XXXXXX code to link with your parent. Runs background telemetry for battery, location, and protection services.',
                     icon: Icons.child_care_rounded,
-                    badges: ['Generate 4-Digit Code', 'Battery Telemetry', 'Live Location Sync', 'Continuous Protection'],
+                    badges: ['Generate One-Time Code', 'Battery Telemetry', 'Live Location Sync', 'Continuous Protection'],
                   ),
                   const SizedBox(height: 20),
 

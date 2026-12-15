@@ -13,25 +13,25 @@ class AppUsageService {
 
   List<AppUsagePayload> get usageStats => List.unmodifiable(_usageStats);
 
-  /// Synchronizes real app usage list to /devices/{pairingCode}/appUsage
-  Future<bool> syncAppUsage(String pairingCode, [List<AppUsagePayload>? stats]) async {
+  /// Synchronizes real app usage list to /devices/{deviceId}/appUsage
+  Future<bool> syncAppUsage(String deviceId, [List<AppUsagePayload>? stats]) async {
     final list = stats ?? _usageStats;
     final payloadList = list.map((a) => a.toJson()).toList();
 
     return await _rtdbClient.setPath(
-      'devices/$pairingCode/appUsage',
+      'devices/$deviceId/appUsage',
       payloadList,
     );
   }
 
   /// Updates usage data from real Android UsageStatsManager query
   Future<bool> updateUsageFromSystem({
-    required String pairingCode,
+    required String deviceId,
     required List<AppUsagePayload> actualStats,
   }) async {
     _usageStats.clear();
     _usageStats.addAll(actualStats);
-    return await syncAppUsage(pairingCode);
+    return await syncAppUsage(deviceId);
   }
 
   void clear() {

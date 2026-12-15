@@ -124,5 +124,15 @@ void main() {
 
       expect(device.isOnline, isFalse);
     });
+
+    test('does not expose a stored one-time code as the live device identifier', () {
+      final device = ChildDevice.fromMap('DEV_CHILDUID', {
+        'deviceId': 'DEV_CHILDUID',
+        'pairingCode': 'FG-ABC123',
+      });
+
+      expect(device.deviceId, 'DEV_CHILDUID');
+      expect(device.pairingCode, 'DEV_CHILDUID');
+    });
   });
 }

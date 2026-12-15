@@ -1,6 +1,6 @@
 # KidGuard Kid Pro 🛡️ — Professional Parental Control Suite
 
-KidGuard Kid Pro is a professional-grade parental control and child protection suite built with **Flutter / Dart** for native mobile companions (Android 14 API 34+) and a high-performance **React + TypeScript** web dashboard. It features real-time Firebase Realtime Database synchronization, peer-to-peer WebRTC streaming, continuous telemetry, and secure 4-digit bind code pairing.
+KidGuard Kid Pro is a parental control and child protection suite built with **Flutter / Dart** for native mobile companions (Android 14 API 34+) and a **React + TypeScript** web dashboard. It features real-time Firebase Realtime Database synchronization, peer-to-peer WebRTC streaming, continuous telemetry, and one-time `FG-XXXXXX` pairing codes.
 
 ### 🚀 Powerful Features (FlashGet Kids Parity):
 - **Child Device Presence**: The heartbeat foreground service attempts a presence sync every 15 seconds after the previous sync completes, while Android permits it. It starts on a high-priority FCM wake or while the child app is visible and uses WorkManager as a recovery fallback. Credentials are encrypted with an Android Keystore key before being stored in private SharedPreferences, and are cleared only by the explicit stop action. Android 15 limits `dataSync` foreground-service runtime, so the OS, force-stop, network loss, and manufacturer battery policies can interrupt the interval; the boot receiver schedules recovery work without directly starting media services.
@@ -23,20 +23,19 @@ KidGuard Kid Pro is a professional-grade parental control and child protection s
 ### 2. Device Role Selection (Parent vs. Child)
 - After authentication, users configure the device role with intuitive visual selection:
   - **"I am a Parent" (Parent Console)**: Supervises family devices, views live GPS on maps, mirrors screens, streams remote cameras, inspects notifications, call logs, and screen-time analytics.
-  - **"I am a Child" (Child Protection Client)**: Runs continuous Android 14 API 34 foreground telemetry, broadcasts live GPS and battery health to `/devices/{pairingCode}`, and generates a 4-digit bind code.
+  - **"I am a Child" (Child Protection Client)**: Uses a stable `/devices/DEV_<UID>` identity for telemetry and streams, and displays a one-time `FG-XXXXXX` code only while pairing is pending.
 - "Remember this choice" setting persists the device role, with seamless top-bar role switching available at any time.
 - Implemented in Flutter (`lib/role_selection/screens/role_selection_screen.dart`) and Web (`src/App.tsx`).
 
-### 3. 4-Digit Bind Code Generation & Validation
+### 3. One-Time Pairing Code Generation & Validation
 - **Child Device Code Generation**:
-  - Automatically generates a 4-digit / alphanumeric pairing code (e.g., `FG-8492` or dynamic 4-digit numeric code like `3819`).
-  - Publishes and updates the device presence under Firebase Realtime Database at `/devices/{pairingCode}` and `/pairings/{pairingCode}`.
-  - Includes a 300-second countdown timer and instant regeneration.
+  - Generates a cryptographically random `FG-XXXXXX` code and publishes its pending claim under `/pending_binds/{code}`.
+  - Keeps live telemetry, commands, presence, and streams under `/devices/DEV_<UID>`; the temporary code is not a device path.
+  - Reuses a pending code for the same child account, then removes it and its lookup mapping as part of a successful claim.
 - **Parent Device Code Validation**:
   - The Parent Console provides a dedicated "Pair Device" input screen / modal.
-  - As the parent enters the 4-digit code, it actively queries Firebase RTDB at `/devices/{pairingCode}`.
-  - Previews verified child hardware info (Device Model, Battery Level, RTDB Node).
-  - Once confirmed, marks status as `paired`, records `parentUid`, and establishes real-time bi-directional telemetry and remote command streaming (`startStream`, `stopStream`, `startScreenShare`, `stopScreenShare`).
+  - The parent validates and claims the code at `/pending_binds/{code}`. The claim is one-time and removes the pending record and code lookup.
+  - A successful claim links the stable device ID to the parent and establishes telemetry and remote command streaming.
 - Implemented in Flutter (`lib/parent_app/views/pair_device_screen.dart`, `lib/parent_app/viewmodels/parent_view_model.dart`, `lib/child_app/views/pairing_display_screen.dart`, `lib/child_app/viewmodels/child_view_model.dart`) and Web (`src/components/AddChildModal.tsx`, `src/services/firebase.ts`, `src/App.tsx`).
 
 ---
@@ -60,7 +59,7 @@ lib/
 │   ├── viewmodels/
 │   │   └── parent_view_model.dart          # RTDB polling, pairing validation & remote commands
 │   └── views/
-│       ├── pair_device_screen.dart         # 4-digit bind code input & RTDB verification
+│       ├── pair_device_screen.dart         # One-time FG-XXXXXX input & pending-bind verification
 │       └── parent_dashboard_screen.dart    # Full Parent Dashboard with telemetry & streaming
 └── child_app/
     ├── child_app.dart                      # Child module export
@@ -72,12 +71,12 @@ lib/
     │   ├── notification_service.dart       # Notification sync
     │   └── call_log_service.dart           # Call history sync
     ├── data/models/
-    │   ├── pairing_state_model.dart        # 4-digit code lifecycle
+    │   ├── pairing_state_model.dart        # One-time pending-code lifecycle
     │   └── telemetry_payload.dart          # Typed telemetry payloads
     ├── viewmodels/
-    │   └── child_view_model.dart           # MVVM ViewModel publishing to /devices/{code}
+    │   └── child_view_model.dart           # MVVM ViewModel publishing to /devices/DEV_<UID>
     └── views/
-        ├── pairing_display_screen.dart     # Responsive 4-digit code cards with countdown
+        ├── pairing_display_screen.dart     # One-time pairing-code display
         └── child_home_screen.dart          # Active protection & background service toggles
 ```
 
@@ -87,9 +86,10 @@ lib/
 
 - **Interactive Role Switcher**: Test both Parent Console and Child Client directly in the browser.
 - **Firebase Realtime Database**: Synchronized paths:
-  - `/devices/{pairingCode}`: Telemetry, battery, location, presence, control
-  - `/devices/{pairingCode}/control`: Parent commands (`startStream`, `startScreenShare`, etc.)
-  - `/devices/{pairingCode}/screen`: Frame buffer & mirroring state
+  - `/pending_binds/{code}`: Temporary, claimable `FG-XXXXXX` records, removed after pairing
+  - `/devices/DEV_<UID>`: Telemetry, battery, location, presence, control, and stream state
+  - `/devices/DEV_<UID>/control`: Parent commands (`startStream`, `startScreenShare`, etc.)
+  - `/devices/DEV_<UID>/screen`: Frame buffer and mirroring state
   - `/parents/{parentUid}/children`: Linked family devices
 
 ---

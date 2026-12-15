@@ -114,7 +114,7 @@ export const AddChildModal: React.FC<AddChildModalProps> = ({ onClose, onPair })
                 {pairedDevice.deviceModelName || 'Child Device'}
               </h3>
               <p className="text-xs text-neutral-500 mt-1">
-                <code className="text-neutral-700 font-semibold bg-neutral-100 px-1 py-0.5 rounded">/devices/{pairedDevice.pairingCode}</code> ద్వారా వెరిఫై చేయబడి పేరెంట్ కన్సోల్కు లింక్ చేయబడింది.
+                వన్-టైమ్ కోడ్ ఉపయోగించబడింది. లైవ్ డేటా ఇప్పుడు <code className="text-neutral-700 font-semibold bg-neutral-100 px-1 py-0.5 rounded">/devices/{pairedDevice.deviceId}</code> లో ఉంటుంది.
               </p>
             </div>
 
@@ -126,7 +126,7 @@ export const AddChildModal: React.FC<AddChildModalProps> = ({ onClose, onPair })
               <div className="flex justify-between items-center">
                 <span className="text-neutral-500 font-medium">Firebase RTDB నోడ్:</span>
                 <span className="font-mono text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 font-bold">
-                  /devices/{pairedDevice.pairingCode}
+                /devices/{pairedDevice.deviceId}
                 </span>
               </div>
               <div className="flex justify-between items-center">
@@ -205,7 +205,7 @@ export const AddChildModal: React.FC<AddChildModalProps> = ({ onClose, onPair })
                   onClick={() => code.length >= 4 && handleSearch(code.trim().toUpperCase())}
                   disabled={isSearching || code.length < 4}
                   className="h-12 px-4 rounded-xl border border-neutral-300 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 font-bold text-xs flex items-center gap-1.5 transition-colors disabled:opacity-40 shrink-0"
-                  title="Search Firebase RTDB /devices/{pairingCode}"
+                  title="Search Firebase RTDB /pending_binds/{pairingCode}"
                 >
                   <Search className="w-3.5 h-3.5 text-neutral-500" />
                   సెర్చ్ RTDB

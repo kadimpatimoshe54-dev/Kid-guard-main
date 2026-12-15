@@ -61,7 +61,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Unpair Device?'),
         content: Text(
-          'Are you sure you want to unlink ${device.deviceModelName} (${device.pairingCode})? Real-time telemetry and streaming will stop.',
+          'Are you sure you want to unlink ${device.deviceModelName} (${device.deviceId})? Real-time telemetry and streaming will stop.',
         ),
         actions: [
           TextButton(
@@ -72,7 +72,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
             onPressed: () {
               Navigator.of(ctx).pop();
-              widget.viewModel.unpairDevice(device.pairingCode);
+              widget.viewModel.unpairDevice(device.deviceId);
             },
             child: const Text('Unpair'),
           ),
@@ -140,7 +140,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
               ),
               IconButton(
                 icon: const Icon(Icons.add_circle_outline_rounded, color: Color(0xFF0A9B70)),
-                tooltip: 'Pair Device with 4-Digit Code',
+                tooltip: 'Pair Device with One-Time Code',
                 onPressed: _openPairDevice,
               ),
               PopupMenuButton<String>(
@@ -189,11 +189,11 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
                       if (selected != null) ...[
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
-                          child: AlertSectionWidget(deviceCode: selected.pairingCode),
+                          child: AlertSectionWidget(deviceId: selected.deviceId),
                         ),
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
-                          child: AppUsageSectionWidget(deviceCode: selected.pairingCode),
+                          child: AppUsageSectionWidget(deviceId: selected.deviceId),
                         ),
                       ],
                       const SizedBox(height: 16),
@@ -261,13 +261,13 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
             ),
             const SizedBox(height: 20),
             const Text(
-              'Scan or enter 4-digit bind code to connect device',
+              'Enter the child device FG-XXXXXX one-time code',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFF1D302B)),
             ),
             const SizedBox(height: 8),
             const Text(
-              'No active child device found in Firebase RTDB. Open the KidGuard Child Protection app on the child phone to generate a real-time 4-digit code.',
+              'No child device is paired yet. Open the KidGuard Child Protection app on the child phone to generate a one-time FG code.',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 13, color: Color(0xFF71807B), height: 1.4),
             ),
@@ -275,7 +275,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
             ElevatedButton.icon(
               onPressed: _openPairDevice,
               icon: const Icon(Icons.link_rounded),
-              label: const Text('Enter 4-Digit Code'),
+              label: const Text('Enter FG Code'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF0A9B70),
                 foregroundColor: Colors.white,
@@ -312,7 +312,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
           }
 
           final dev = devices[index];
-          final isSelected = dev.pairingCode == selected?.pairingCode;
+          final isSelected = dev.deviceId == selected?.deviceId;
 
           return FilterChip(
             selected: isSelected,
@@ -323,7 +323,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
               color: isSelected ? Colors.white : const Color(0xFF71807B),
             ),
             label: Text(
-              '${dev.deviceModelName} (${dev.pairingCode})',
+              '${dev.deviceModelName} (${dev.deviceId})',
               style: TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 12,
@@ -401,7 +401,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      'Code: ${device.pairingCode}',
+                      'Device ID: ${device.deviceId}',
                       style: const TextStyle(
                         color: Color(0xFF34D399),
                         fontSize: 11,
@@ -433,7 +433,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            'RTDB Path: /devices/${device.pairingCode} • ${device.platform.toUpperCase()}',
+            'RTDB Path: /devices/${device.deviceId} • ${device.platform.toUpperCase()}',
             style: const TextStyle(color: Color(0xFF9EB5AB), fontSize: 11),
           ),
         ],
@@ -538,7 +538,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
             children: [
               const Icon(Icons.location_on_rounded, color: Color(0xFF2563EB), size: 20),
               InkWell(
-                onTap: () => widget.viewModel.refreshGpsLocation(device.pairingCode),
+                onTap: () => widget.viewModel.refreshGpsLocation(device.deviceId),
                 child: const Row(
                   children: [
                     Icon(Icons.refresh, size: 12, color: Color(0xFF2563EB)),
@@ -588,7 +588,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
             ),
             const SizedBox(height: 4),
             TextButton(
-              onPressed: () => widget.viewModel.refreshGpsLocation(device.pairingCode),
+              onPressed: () => widget.viewModel.refreshGpsLocation(device.deviceId),
               style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: Size.zero),
               child: const Text('Request Location Fix', style: TextStyle(fontSize: 10, color: Color(0xFF2563EB))),
             ),
@@ -1063,7 +1063,7 @@ class _ParentDashboardScreenState extends State<ParentDashboardScreen> {
           Expanded(
             child: TextButton.icon(
               onPressed: () async {
-                final ok = await widget.viewModel.playSirenOnChildDevice(device.pairingCode);
+                final ok = await widget.viewModel.playSirenOnChildDevice(device.deviceId);
                 if (mounted && ok) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(content: Text('Dispatched siren alert to child device')),

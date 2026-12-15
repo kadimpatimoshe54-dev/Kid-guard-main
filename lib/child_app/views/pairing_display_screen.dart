@@ -1,14 +1,16 @@
 import 'package:flutter/material.dart';
 import '../viewmodels/child_view_model.dart';
 
-/// Screen displayed before pairing, showing the FlashGet style binding code.
+/// Screen displayed before pairing, showing the single-use FG binding code.
 /// Simplified as requested (no countdown timers).
 class PairingDisplayScreen extends StatelessWidget {
   final ChildViewModel viewModel;
+  final VoidCallback? onSignOut;
 
   const PairingDisplayScreen({
     Key? key,
     required this.viewModel,
+    this.onSignOut,
   }) : super(key: key);
 
   @override
@@ -47,6 +49,15 @@ class PairingDisplayScreen extends StatelessWidget {
             ),
           ],
         ),
+        actions: onSignOut == null
+            ? null
+            : [
+                IconButton(
+                  tooltip: 'Sign Out',
+                  icon: const Icon(Icons.logout_rounded),
+                  onPressed: onSignOut,
+                ),
+              ],
       ),
       body: SafeArea(
         child: Center(

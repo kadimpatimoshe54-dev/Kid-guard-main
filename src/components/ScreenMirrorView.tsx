@@ -74,7 +74,7 @@ export const ScreenMirrorView: React.FC<ScreenMirrorViewProps> = ({
   const rtdbUnsubRef = useRef<(() => void) | null>(null);
   const initialFrameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const pairingCode = currentDevice?.pairingCode || '';
+  const pairingCode = currentDevice?.deviceId || currentDevice?.pairingCode || '';
   const modelName = currentDevice?.deviceModelName || currentDevice?.telemetry?.deviceModelName || `Device ${currentDevice?.childId?.slice(0, 8) || 'Child'}`;
   const deviceLive = isDeviceLive(currentDevice);
   const deviceLiveRef = useRef(deviceLive);
@@ -302,6 +302,7 @@ export const ScreenMirrorView: React.FC<ScreenMirrorViewProps> = ({
     };
   }, [
     currentDevice?.childId,
+    currentDevice?.deviceId,
     currentDevice?.pairingCode,
     currentDevice?.deviceId,
     isMirroring,
@@ -319,6 +320,7 @@ export const ScreenMirrorView: React.FC<ScreenMirrorViewProps> = ({
   const handleToggleMirroring = useCallback(async (targetState: boolean) => {
     setIsMirroring(targetState);
     const code = (
+      currentDeviceRef.current?.deviceId ||
       currentDeviceRef.current?.deviceId ||
       currentDeviceRef.current?.pairingCode ||
       currentDeviceRef.current?.childId ||
@@ -435,7 +437,7 @@ export const ScreenMirrorView: React.FC<ScreenMirrorViewProps> = ({
             <div className="flex items-center gap-2">
               <label className="text-[10px] font-bold text-[#71807b] uppercase">SELECT CHILD DEVICE</label>
               <span className="text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-700 px-1.5 py-0.2 rounded border border-emerald-200">
-                Code: {pairingCode}
+                Device ID: {pairingCode}
               </span>
             </div>
             <select
@@ -624,7 +626,7 @@ export const ScreenMirrorView: React.FC<ScreenMirrorViewProps> = ({
                     {/* Firebase RTDB Location details */}
                     <div className="mt-4 p-2.5 rounded-xl bg-black/40 border border-white/10 text-left w-full max-w-[250px] space-y-1">
                       <div className="flex items-center justify-between text-[10px] text-neutral-400">
-                        <span>Pairing Code:</span>
+                        <span>Device ID:</span>
                         <span className="font-mono font-bold text-emerald-400">{pairingCode}</span>
                       </div>
                       <div className="flex items-center justify-between text-[10px] text-neutral-400">
@@ -775,7 +777,7 @@ export const ScreenMirrorView: React.FC<ScreenMirrorViewProps> = ({
                     <span className="font-semibold text-neutral-800">{modelName}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Pairing Code:</span>
+                    <span>Device ID:</span>
                     <span className="font-mono font-bold text-emerald-700">{pairingCode}</span>
                   </div>
                   <div className="flex justify-between">
@@ -791,7 +793,7 @@ export const ScreenMirrorView: React.FC<ScreenMirrorViewProps> = ({
           <div className="bg-emerald-50/60 rounded-xl border border-emerald-100 p-4 text-xs text-emerald-950 space-y-1.5">
             <span className="font-bold block text-emerald-900">Child Companion Mode</span>
             <p className="text-[11px] text-emerald-800 leading-normal">
-              Open the app in another browser tab and click <strong>"Child Mode"</strong> with code <span className="font-mono font-bold bg-white px-1 rounded border border-emerald-200">{pairingCode}</span> to broadcast the real device screen feed.
+              Sign into the same child account in the companion app and enable Child Mode to broadcast the real device screen feed from this stable device ID.
             </p>
           </div>
         </div>

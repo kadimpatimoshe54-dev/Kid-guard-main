@@ -1,5 +1,16 @@
 import { sendEmailVerification } from "firebase/auth";
-import { ref, set, update, onValue, get, remove, runTransaction } from "firebase/database";
+import {
+  ref,
+  set,
+  update,
+  onValue,
+  get,
+  remove,
+  runTransaction,
+  query,
+  orderByChild,
+  equalTo,
+} from "firebase/database";
 import firebaseConfig from "../../firebase-applet-config.json";
 import {
   auth,
@@ -244,42 +255,22 @@ const subscribeAfterAuthentication = (subscribe: () => () => void) => {
   };
 };
 
-export const bindChildUid = async (code: string, childUid: string) => {
-  const user = await ensureAuthenticatedUser();
-  if (childUid !== user.uid) throw new Error("Child UID must match the authenticated user.");
-  const binding = await runTransaction(pathRef(code, "childUid"), (existingUid) => {
-    if (existingUid == null || existingUid === childUid) return childUid;
-    return;
-  }, { applyLocally: false });
-  if (!binding.committed || binding.snapshot.val() !== childUid) {
-    throw new Error("This device is already bound to another child account.");
-  }
-};
-
 const toList = (v: any) => (Array.isArray(v) ? v : v && typeof v === "object" ? Object.values(v) : []);
 
 const makeCode = () => {
   const chars = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-  return `FG-${Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join("")}`;
+  const limit = Math.floor(256 / chars.length) * chars.length;
+  const digits: string[] = [];
+  while (digits.length < 6) {
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    for (const byte of bytes) {
+      if (byte < limit) digits.push(chars[byte % chars.length]);
+      if (digits.length === 6) break;
+    }
+  }
+  return `FG-${digits.join("")}`;
 };
-
-const childDeviceIdentityUpdates = (
-  code: string,
-  deviceId: string,
-  childUid: string,
-  modelName: string
-) => ({
-  [`devices/${code}/deviceId`]: deviceId,
-  [`devices/${code}/childId`]: deviceId,
-  [`devices/${code}/childUid`]: childUid,
-  [`devices/${code}/pairingCode`]: code,
-  [`devices/${code}/deviceModelName`]: modelName,
-  [`devices/${deviceId}/deviceId`]: deviceId,
-  [`devices/${deviceId}/childId`]: deviceId,
-  [`devices/${deviceId}/childUid`]: childUid,
-  [`devices/${deviceId}/pairingCode`]: code,
-  [`devices/${deviceId}/deviceModelName`]: modelName,
-});
 
 const getSavedUid = (): string | undefined => {
   if (auth.currentUser?.uid) return auth.currentUser.uid;
@@ -314,72 +305,102 @@ export const getOrCreateChildPairingCode = async (
   uid: string,
   deviceId: string,
   modelName = "Child Device"
-) => {
+): Promise<string | null> => {
   const user = await ensureAuthenticatedUser();
   if (uid !== user.uid) throw new Error("Child UID must match the authenticated user.");
+  if (typeof localStorage !== "undefined") {
+    localStorage.removeItem(`kidguard_locked_pairing_code_${user.uid}`);
+  }
   const stableDeviceId = norm(deviceId);
-  const pairingCodeRef = ref(db, `user_pairing_codes/${uid}`);
-  const savedCodeSnap = await get(pairingCodeRef);
-  let code: string;
-
-  if (savedCodeSnap.exists()) {
-    const savedCode = savedCodeSnap.val();
-    if (typeof savedCode !== "string" || !/^FG-[A-Z0-9]{6}$/i.test(savedCode)) {
-      throw new Error("The account's saved pairing code is invalid and cannot be replaced.");
-    }
-    code = savedCode;
-  } else {
-    const newCode = makeCode();
-    try {
-      await update(ref(db), {
-        [`user_pairing_codes/${uid}`]: newCode,
-        ...childDeviceIdentityUpdates(newCode, stableDeviceId, user.uid, modelName),
-      });
-      code = newCode;
-    } catch (error) {
-      const concurrentCode = (await get(pairingCodeRef)).val();
-      if (typeof concurrentCode !== "string" || !/^FG-[A-Z0-9]{6}$/i.test(concurrentCode)) {
-        throw error;
-      }
-      code = concurrentCode;
-    }
+  const expectedDeviceId = `DEV_${user.uid.toUpperCase()}`;
+  if (stableDeviceId !== expectedDeviceId) {
+    throw new Error("Child device ID must be derived from the authenticated account UID.");
   }
 
-  localStorage.setItem(`kidguard_locked_pairing_code_${uid}`, code);
-  await bindChildUid(code, user.uid);
-  await ensureStableDeviceRecord(code, stableDeviceId, user.uid, modelName);
+  const stableRef = ref(db, `devices/${stableDeviceId}`);
+  const stableRecord = (await get(stableRef)).val() || {};
+  if (stableRecord.childUid && stableRecord.childUid !== user.uid) {
+    throw new Error("This device ID is already bound to another child account.");
+  }
+  if (stableRecord.parentUid) return null;
+
+  const pendingQuery = query(
+    ref(db, "pending_binds"),
+    orderByChild("childUid"),
+    equalTo(user.uid)
+  );
+  const pendingRecords = (await get(pendingQuery)).val() || {};
+  const entries = Object.entries(pendingRecords) as [string, any][];
+  if (entries.some(([, record]) => record?.status === "paired" && record?.parentUid)) {
+    return null;
+  }
+
+  const existing = entries.find(([code, record]) =>
+    /^FG-[A-Z0-9]{6}$/.test(code) &&
+    record?.pairingCode === code &&
+    record?.deviceId === stableDeviceId &&
+    record?.status === "pending_bind" &&
+    !record?.parentUid
+  );
+  const code = existing?.[0] || makeCode();
+  const now = Date.now();
+  const updates: Record<string, unknown> = {
+    [`user_pairing_codes/${user.uid}`]: code,
+    [`devices/${stableDeviceId}/deviceId`]: stableDeviceId,
+    [`devices/${stableDeviceId}/childId`]: stableDeviceId,
+    [`devices/${stableDeviceId}/childUid`]: user.uid,
+    [`devices/${stableDeviceId}/pairingCode`]: code,
+    [`devices/${stableDeviceId}/deviceModelName`]: modelName,
+    [`devices/${stableDeviceId}/status`]: "pending_bind",
+    [`devices/${stableDeviceId}/isPaired`]: false,
+  };
+  for (const [staleCode, record] of entries) {
+    if (
+      staleCode !== code &&
+      /^FG-[A-Z0-9]{6}$/.test(staleCode) &&
+      record?.status === "pending_bind"
+    ) {
+      updates[`pending_binds/${staleCode}`] = null;
+      updates[`pairings/${staleCode}`] = null;
+      const legacyAlias = await get(ref(db, `devices/${staleCode}`));
+      if (legacyAlias.val()?.childUid === user.uid) {
+        updates[`devices/${staleCode}`] = null;
+      }
+    }
+  }
+  if (!existing) {
+    updates[`pending_binds/${code}`] = {
+      deviceId: stableDeviceId,
+      childId: stableDeviceId,
+      pairingCode: code,
+      childUid: user.uid,
+      deviceModelName: modelName,
+      status: "pending_bind",
+      createdAt: now,
+    };
+  }
+  await update(ref(db), updates);
   return code;
 };
 
-const ensureStableDeviceRecord = async (
-  code: string,
-  deviceId: string,
-  childUid: string,
-  modelName: string
-) => {
-  await bindChildUid(code, childUid);
-  await update(
-    ref(db),
-    childDeviceIdentityUpdates(code, deviceId, childUid, modelName)
-  );
-};
-
 export const searchAndVerifyChildDevice = async (code: string): Promise<DeviceVerificationResult> => {
-  await ensureAuthenticatedUser();
+  const user = await ensureAuthenticatedUser();
   const c = norm(code);
-  if (!c || c.length < 4) {
+  if (!/^FG-[A-Z0-9]{6}$/.test(c)) {
     throw new Error("Please enter a valid binding code (e.g. FG-ABCDEF).");
   }
   const pendingSnap = await get(ref(db, `pending_binds/${c}`));
   const foundPending = pendingSnap.exists() ? pendingSnap.val() : null;
-  const deviceSnap = !foundPending ? await get(pathRef(c)) : null;
-  const foundData = foundPending || (deviceSnap?.exists() ? deviceSnap.val() : null);
-  const foundPath = foundPending ? `pending_binds/${c}` : `devices/${c}`;
+  const foundData =
+    foundPending?.status === "pending_bind" ||
+    (foundPending?.status === "paired" && foundPending?.parentUid === user.uid)
+      ? foundPending
+      : null;
 
   return {
     code: c,
     existsInRTDB: Boolean(foundData),
-    rtdbPath: `/${foundPath}`,
+    rtdbPath: `/pending_binds/${c}`,
     deviceModelName: foundData?.deviceModelName || foundData?.modelName || `Device ${c}`,
     status: foundData?.status === "paired" || foundData?.status === "synced" ? "synced" : "ready",
     platform: foundData?.platform || "android",
@@ -401,68 +422,49 @@ export const pairChildDevice = async (parentUid: string, code: string, customMod
     throw new Error("This pairing code is not linked to a child device ID. Reopen the child app and refresh its pairing code.");
   }
   const deviceId = norm(deviceIdValue);
+  const childUid = existing.childUid;
+  if (typeof childUid !== "string" || !childUid.trim() || deviceId !== `DEV_${childUid.toUpperCase()}`) {
+    throw new Error("The pairing record does not contain a valid stable child device identity.");
+  }
   const childId = deviceId;
   const deviceModelName = customModelName?.trim() || existing.deviceModelName || `Device ${c}`;
   const now = Date.now();
-  const [legacySnap, stableSnap, childSnap] = await Promise.all([
-    get(pathRef(c)),
-    get(pathRef(deviceId)),
-    get(ref(db, `parents/${parentUid}/children/${deviceId}`)),
-  ]);
-  const childUid = existing.childUid || stableSnap.val()?.childUid || childSnap.val()?.childUid;
-  if (typeof childUid !== "string" || !childUid.trim()) {
-    throw new Error("The child account UID is missing for this pairing code. Reopen the child app and refresh its pairing code.");
-  }
-  for (const [recordName, record] of [
-    ["device code", legacySnap.val()],
-    ["stable device", stableSnap.val()],
-    ["parent child", childSnap.val()],
-  ] as const) {
-    if (record?.parentUid != null && record.parentUid !== parentUid) {
-      throw new Error(`The ${recordName} is already linked to another parent account. Unlink it there or use a new pairing code.`);
-    }
-    if (record?.childUid != null && record.childUid !== childUid) {
-      throw new Error(`The ${recordName} is already bound to another child account. Use the child account that created this pairing code.`);
-    }
-  }
-  const mergedDeviceRecord = {
-    ...(legacySnap.val() || {}),
-    ...(stableSnap.val() || {}),
-    ...(childSnap.val() || {}),
+  const deviceRecord = sanitizeForRTDB({
     childId,
     deviceId,
     childUid,
     parentUid,
-    pairingCode: c,
+    pairingCode: null,
     deviceModelName,
     status: "paired",
     isPaired: true,
-  };
-  const online = isDeviceLive(mergedDeviceRecord);
-  const heartbeatAt =
-    mergedDeviceRecord.lastHeartbeat ??
-    mergedDeviceRecord.presence?.heartbeatAt ??
-    0;
-  const deviceRecord = {
-    ...mergedDeviceRecord,
-    online,
-    isOnline: online,
-    lastSeen: mergedDeviceRecord.lastSeen ?? now,
-    presence: {
-      ...(mergedDeviceRecord.presence || {}),
-      online,
-      heartbeatAt,
-      lastSeen: mergedDeviceRecord.presence?.lastSeen ?? mergedDeviceRecord.lastSeen ?? now,
-    },
-    ts: mergedDeviceRecord.ts ?? now,
-  };
-  const sanitizedDeviceRecord = sanitizeForRTDB(deviceRecord);
-  await update(ref(db), {
-    [`parents/${parentUid}/children/${deviceId}`]: sanitizedDeviceRecord,
-    [`devices/${deviceId}`]: sanitizedDeviceRecord,
+    online: false,
+    isOnline: false,
+    lastSeen: now,
+    presence: { online: false, heartbeatAt: 0, lastSeen: now },
+    ts: now,
   });
-  await set(ref(db, `devices/${c}`), sanitizedDeviceRecord);
-  return deviceRecord as any;
+  await update(ref(db), {
+    [`parents/${parentUid}/children/${deviceId}`]: deviceRecord,
+    [`devices/${deviceId}/deviceId`]: deviceId,
+    [`devices/${deviceId}/childId`]: childId,
+    [`devices/${deviceId}/childUid`]: childUid,
+    [`devices/${deviceId}/parentUid`]: parentUid,
+    [`devices/${deviceId}/pairingCode`]: null,
+    [`devices/${deviceId}/deviceModelName`]: deviceModelName,
+    [`devices/${deviceId}/status`]: "paired",
+    [`devices/${deviceId}/isPaired`]: true,
+    [`devices/${deviceId}/online`]: false,
+    [`devices/${deviceId}/isOnline`]: false,
+    [`devices/${deviceId}/lastSeen`]: now,
+    [`devices/${deviceId}/presence`]: deviceRecord.presence,
+    [`devices/${deviceId}/ts`]: now,
+    [`pending_binds/${c}`]: null,
+    [`pairings/${c}`]: null,
+    [`devices/${c}`]: null,
+    [`user_pairing_codes/${childUid}`]: null,
+  });
+  return { ...deviceRecord, pairingCode: deviceId } as any;
 };
 
 export const deleteChildDevice = async (
@@ -472,45 +474,31 @@ export const deleteChildDevice = async (
 ) => {
   const user = await ensureAuthenticatedUser();
   const requestedId = norm(codeOrId);
-  const requestedCode = /^FG-[A-Z0-9]{6}$/i.test(requestedId) ? requestedId : "";
   const uid = parentUid || getSavedUid();
   if (!uid) return false;
   if (uid !== user.uid) throw new Error("Parent UID must match the authenticated user.");
 
   const childrenSnap = await get(ref(db, `parents/${uid}/children`));
   const children = (childrenSnap.val() || {}) as Record<string, any>;
+  const childStableId = norm(childId || "");
   const matchingChild = Object.entries(children).find(([key, value]) =>
-    key === childId ||
+    (childStableId && key === childStableId) ||
     key === requestedId ||
     norm(value?.deviceId || "") === requestedId ||
-    norm(value?.pairingCode || "") === requestedId
+    (childStableId && norm(value?.deviceId || value?.childId || "") === childStableId)
   );
-  const matchedCode = matchingChild?.[1]?.pairingCode;
-  const c =
-    typeof matchedCode === "string" && /^FG-[A-Z0-9]{6}$/i.test(matchedCode)
-      ? norm(matchedCode)
-      : requestedCode;
-  const codeDeviceSnap = c ? await get(pathRef(c)) : null;
-  const codeDevice = codeDeviceSnap?.val();
   const deviceId =
-    childId ||
     matchingChild?.[0] ||
     (/^DEV_/.test(requestedId) ? requestedId : "") ||
-    norm(codeDevice?.deviceId || "");
+    (/^DEV_/.test(norm(childId || "")) ? norm(childId || "") : "");
+  if (!deviceId) return false;
   const updates: Record<string, null | string | boolean> = {};
 
-  if (deviceId) {
-    updates[`parents/${uid}/children/${deviceId}`] = null;
-    updates[`devices/${deviceId}/parentUid`] = null;
-    updates[`devices/${deviceId}/status`] = "unpaired";
-    updates[`devices/${deviceId}/isPaired`] = false;
-  }
-  if (c) {
-    updates[`devices/${c}/parentUid`] = null;
-    updates[`devices/${c}/status`] = "unpaired";
-    updates[`devices/${c}/isPaired`] = false;
-    updates[`pairings/${c}`] = null;
-  }
+  updates[`parents/${uid}/children/${deviceId}`] = null;
+  updates[`devices/${deviceId}/parentUid`] = null;
+  updates[`devices/${deviceId}/pairingCode`] = null;
+  updates[`devices/${deviceId}/status`] = "unpaired";
+  updates[`devices/${deviceId}/isPaired`] = false;
 
   if (Object.keys(updates).length) await update(ref(db), updates);
   return true;
@@ -525,17 +513,11 @@ export const handleResetConsoleData = async (parentUid: string) => {
 
   for (const [key, device] of Object.entries(children)) {
     const deviceId = norm(device?.deviceId || key);
-    const code = norm(device?.pairingCode || "");
     updates[`parents/${parentUid}/children/${key}`] = null;
     updates[`devices/${deviceId}/parentUid`] = null;
+    updates[`devices/${deviceId}/pairingCode`] = null;
     updates[`devices/${deviceId}/status`] = "unpaired";
     updates[`devices/${deviceId}/isPaired`] = false;
-    if (code) {
-      updates[`devices/${code}/parentUid`] = null;
-      updates[`devices/${code}/status`] = "unpaired";
-      updates[`devices/${code}/isPaired`] = false;
-      updates[`pairings/${code}`] = null;
-    }
   }
 
   if (Object.keys(updates).length) await update(ref(db), updates);
@@ -569,16 +551,13 @@ export const subscribeToChildDevices = (
               childId: deviceId,
               deviceId,
               parentUid,
+              pairingCode: null,
             };
-            const pairingCode = norm(migrated.pairingCode || "");
             const updates: Record<string, unknown> = {
               [`parents/${parentUid}/children/${deviceId}`]: migrated,
               [`parents/${parentUid}/children/${key}`]: null,
               [`devices/${deviceId}`]: migrated,
             };
-            if (pairingCode) {
-              updates[`devices/${pairingCode}`] = migrated;
-            }
             return update(ref(db), updates);
           }).catch((error) => {
             console.error("Child device record migration failed:", error);
@@ -587,7 +566,7 @@ export const subscribeToChildDevices = (
 
         cb(entries.map(([key, device]) => {
           const deviceId = norm(device?.deviceId || device?.pairingCode || key);
-          const record = { ...device, childId: deviceId, deviceId };
+          const record = { ...device, childId: deviceId, deviceId, pairingCode: deviceId };
           return { ...record, isOnline: isDeviceLive(record) };
         }));
       },

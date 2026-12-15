@@ -140,7 +140,7 @@ export const NotificationsView: React.FC<{
             >
               {devices.map((d) => (
                 <option key={d.childId} value={d.childId}>
-                  {d.deviceModelName || `Device ${d.childId.slice(0, 8)}`} {d.pairingCode ? `(${d.pairingCode})` : ''}
+                  {d.deviceModelName || `Device ${d.childId.slice(0, 8)}`} ({d.deviceId || d.childId})
                 </option>
               ))}
             </select>

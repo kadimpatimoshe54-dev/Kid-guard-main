@@ -309,7 +309,7 @@ export const LiveLocationView: React.FC<LiveLocationViewProps> = ({
             >
               {devices.map((d) => (
                 <option key={d.childId} value={d.childId}>
-                  {d.deviceModelName || `Device ${d.childId.slice(0, 8)}`} (Code: {d.pairingCode}){' '}
+                  {d.deviceModelName || `Device ${d.childId.slice(0, 8)}`} ({d.deviceId || d.childId}){' '}
                   {d.isOnline ? '• Online' : '• Offline'}
                 </option>
               ))}

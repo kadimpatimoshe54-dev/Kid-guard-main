@@ -15,7 +15,7 @@ class NotificationService {
 
   /// Pushes an incoming real notification captured by NotificationListenerService to RTDB
   Future<bool> pushNotification({
-    required String pairingCode,
+    required String deviceId,
     required NotificationPayload notification,
   }) async {
     _bufferedNotifications.insert(0, notification);
@@ -30,28 +30,28 @@ class NotificationService {
     final textToScan = "${notification.title} ${notification.text}".toLowerCase();
     for (final word in badWords) {
       if (textToScan.contains(word)) {
-        await sendNotificationAlert(pairingCode, notification.packageName, word, textToScan);
+        await sendNotificationAlert(deviceId, notification.packageName, word, textToScan);
         break; 
       }
     }
 
     return await _rtdbClient.setPath(
-      'devices/$pairingCode/notifications',
+      'devices/$deviceId/notifications',
       payloadList,
     );
   }
 
-  /// Bulk syncs all real buffered notifications to /devices/{pairingCode}/notifications
-  Future<bool> syncAllNotifications(String pairingCode) async {
+  /// Bulk syncs all real buffered notifications to /devices/{deviceId}/notifications
+  Future<bool> syncAllNotifications(String deviceId) async {
     final payloadList = _bufferedNotifications.map((n) => n.toJson()).toList();
     return await _rtdbClient.setPath(
-      'devices/$pairingCode/notifications',
+      'devices/$deviceId/notifications',
       payloadList,
     );
   }
 
   /// Sends a keyword alert notification to RTDB
-  Future<void> sendNotificationAlert(String pairingCode, String appName, String word, String message) async {
+  Future<void> sendNotificationAlert(String deviceId, String appName, String word, String message) async {
     final alertId = "alert_${DateTime.now().millisecondsSinceEpoch}";
     final notificationPayload = {
       "type": "keyword_matched",
@@ -61,7 +61,7 @@ class NotificationService {
       "timestamp": DateTime.now().millisecondsSinceEpoch,
     };
 
-    await _rtdbClient.updatePath('devices/$pairingCode/alerts/$alertId', notificationPayload);
+    await _rtdbClient.updatePath('devices/$deviceId/alerts/$alertId', notificationPayload);
   }
 
   void clear() {

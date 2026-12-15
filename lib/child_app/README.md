@@ -1,6 +1,6 @@
 # KidGuard Child Mobile Application (Flutter/Dart & Android API 34)
 
-A standalone, production-ready child device companion client built in Flutter using MVVM Architecture. It connects with the KidGuard Parent Console using a 4-digit pairing code over Firebase Realtime Database (RTDB) and encrypted WebRTC, backed purely by **real hardware sensors and Android 14 Foreground Services**.
+A standalone child device companion client built in Flutter using MVVM Architecture. It connects with the KidGuard Parent Console using a one-time `FG-XXXXXX` pairing code over Firebase Realtime Database (RTDB) and encrypted WebRTC, backed by **real hardware sensors and Android 14 Foreground Services**.
 
 ---
 
@@ -13,7 +13,7 @@ A standalone, production-ready child device companion client built in Flutter us
   - Real-time charging state (`battery.batteryState` — charging, discharging, full)
   - Power save mode status (`battery.isInBatterySaveMode`)
   - Dynamic cell voltage (3.6V–4.2V scale) and operating temperature
-- Streams immediately to Firebase RTDB at `/devices/{pairingCode}/telemetry/battery` on state transitions and regular polling intervals.
+- Streams immediately to Firebase RTDB at `/devices/{deviceId}/telemetry/battery` on state transitions and regular polling intervals.
 - Completely removes all static or hardcoded battery constants.
 
 ### 2. Real High-Accuracy GPS Tracking (`geolocator`)
@@ -21,7 +21,7 @@ A standalone, production-ready child device companion client built in Flutter us
 - Requests Android 14 runtime permissions: `ACCESS_FINE_LOCATION` and `ACCESS_BACKGROUND_LOCATION`.
 - Verifies physical GPS hardware is enabled (`Geolocator.isLocationServiceEnabled()`).
 - Streams live hardware coordinates via `Geolocator.getPositionStream` with high accuracy and 5-meter distance filtering.
-- Transmits actual `latitude`, `longitude`, `speed` (km/h), and `accuracy` (±meters) directly to `/devices/{pairingCode}/location`.
+- Transmits actual `latitude`, `longitude`, `speed` (km/h), and `accuracy` (±meters) directly to `/devices/{deviceId}/location`.
 - Zero mock or fake coordinates.
 
 ### 3. Real WebRTC Video, Display Media & Audio (`flutter_webrtc`)
@@ -33,7 +33,7 @@ A standalone, production-ready child device companion client built in Flutter us
 - Supply refreshed ExpressTURN credentials at Flutter build time; for example:
   `flutter build apk --dart-define=EXPRESSTURN_USERNAME="$EXPRESSTURN_USERNAME" --dart-define=EXPRESSTURN_PASSWORD="$EXPRESSTURN_PASSWORD"`.
   The current GitHub Actions workflow builds the Capacitor app; it injects `EXPRESSTURN_USERNAME` and `EXPRESSTURN_PASSWORD` repository secrets into the Vite build. If adding a Flutter APK build, pass those secrets as environment variables to its `flutter build` command. Dart defines are embedded in the APK, so use TURN credentials intended for client distribution and rotate exposed credentials before release.
-- Signaling paths: `/devices/{pairingCode}/stream` for camera and `/devices/{deviceId}/screen` for screen mirroring.
+- Signaling paths: `/devices/{deviceId}/stream` for camera and `/devices/{deviceId}/screen` for screen mirroring.
 
 ### 4. Android 14 (API 34) Foreground Services (`flutter_foreground_task`)
 - **Plugin**: `flutter_foreground_task: ^8.1.0` via `ForegroundTaskService`
@@ -67,11 +67,11 @@ lib/child_app/
 │       └── call_log_service.dart        # System call log sync
 ├── data/models/
 │   ├── telemetry_payload.dart           # Strongly typed Location, Screen, and Sensor payloads
-│   └── pairing_state_model.dart         # 4-digit code lifecycle and commands
+│   └── pairing_state_model.dart         # One-time pending-code lifecycle and commands
 ├── viewmodels/
 │   └── child_view_model.dart            # ChangeNotifier MVVM ViewModel coordinating sensors
 └── views/
-    ├── pairing_display_screen.dart      # 4-digit code display with responsive digit cards
+    ├── pairing_display_screen.dart      # One-time code display, cleared after pairing
     └── child_home_screen.dart           # Active protection screen with real sensor feeds
 ```
 
@@ -79,10 +79,11 @@ lib/child_app/
 
 ## Firebase RTDB Realtime Paths
 
-- `/devices/{pairingCode}/telemetry/battery`: Real battery level, isCharging, state, voltage, temperature
-- `/devices/{pairingCode}/location`: Real latitude, longitude, speed, accuracy, timestamp
-- `/devices/{pairingCode}/stream`: WebRTC camera signaling (offer, answer, childCandidates, parentCandidates)
+- `/pending_binds/{code}`: Temporary one-time pairing claim; removed after successful pairing
+- `/devices/{deviceId}/telemetry/battery`: Real battery level, isCharging, state, voltage, temperature
+- `/devices/{deviceId}/location`: Real latitude, longitude, speed, accuracy, timestamp
+- `/devices/{deviceId}/stream`: WebRTC camera signaling (offer, answer, childCandidates, parentCandidates)
 - `/devices/{deviceId}/screen`: WebRTC display media signaling and frame status
-- `/devices/{pairingCode}/audio`: WebRTC microphone stream signaling
-- `/devices/{pairingCode}/control`: Remote parent command dispatch (`startStream`, `startScreenShare`, etc.)
-- `/devices/{pairingCode}/presence`: Automated online heartbeat
+- `/devices/{deviceId}/audio`: WebRTC microphone stream signaling
+- `/devices/{deviceId}/control`: Remote parent command dispatch (`startStream`, `startScreenShare`, etc.)
+- `/devices/{deviceId}/presence`: Automated online heartbeat

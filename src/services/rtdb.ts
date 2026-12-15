@@ -97,17 +97,19 @@ export const claimCode = async (code: string, parentUid: string) => {
   if (!c || !uid) return null;
   const user = await ensureAuthenticatedUser();
   if (uid !== user.uid) throw new Error("Pairing UID must match the authenticated user.");
-  const binding = await runTransaction(pathRef(c, "parentUid"), (existingUid) => {
-    if (existingUid == null || existingUid === user.uid) return user.uid;
+  const binding = await runTransaction(ref(db, `pending_binds/${c}`), (pending) => {
+    if (!pending || pending.pairingCode !== c) return;
+    if (pending.status === "pending_bind" && !pending.parentUid) {
+      return { ...pending, parentUid: user.uid, status: "paired", pairedAt: Date.now() };
+    }
+    if (pending.status === "paired" && pending.parentUid === user.uid) return pending;
     return;
   }, { applyLocally: false });
-  if (!binding.committed || binding.snapshot.val() !== user.uid) {
-    throw new Error("This device is already bound to another parent.");
+  const claimed = binding.snapshot.val();
+  if (!binding.committed || claimed?.parentUid !== user.uid) {
+    throw new Error("This pairing code is invalid, expired, or already claimed by another parent.");
   }
-  const snap = await get(pathRef(c));
-  const data = { ...(snap.val() || {}), code: c, parentUid: user.uid };
-  await update(pathRef(c), { code: c, parentUid: user.uid });
-  return data;
+  return { ...claimed, code: c };
 };
 
 export const startHeartbeat = (deviceId: string) => {

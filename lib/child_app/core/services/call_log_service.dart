@@ -13,27 +13,27 @@ class CallLogService {
 
   List<CallLogPayload> get callHistory => List.unmodifiable(_callHistory);
 
-  /// Synchronizes real call logs to /devices/{pairingCode}/callLogs
-  Future<bool> syncCallLogs(String pairingCode, [List<CallLogPayload>? logs]) async {
+  /// Synchronizes real call logs to /devices/{deviceId}/callLogs
+  Future<bool> syncCallLogs(String deviceId, [List<CallLogPayload>? logs]) async {
     final list = logs ?? _callHistory;
     final payloadList = list.map((c) => c.toJson()).toList();
 
     return await _rtdbClient.setPath(
-      'devices/$pairingCode/callLogs',
+      'devices/$deviceId/callLogs',
       payloadList,
     );
   }
 
   /// Appends an actual newly recorded call event from physical device
   Future<bool> recordCall({
-    required String pairingCode,
+    required String deviceId,
     required CallLogPayload call,
   }) async {
     _callHistory.insert(0, call);
     if (_callHistory.length > 50) {
       _callHistory.removeLast();
     }
-    return await syncCallLogs(pairingCode);
+    return await syncCallLogs(deviceId);
   }
 
   void clear() {

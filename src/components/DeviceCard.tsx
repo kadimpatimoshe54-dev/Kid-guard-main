@@ -37,7 +37,7 @@ export const DeviceCard: React.FC<DeviceCardProps> = ({
     (device as any).name;
 
   const modelName = (!rawModelName || rawModelName === 'Android' || rawModelName.startsWith('Android 1'))
-    ? `Device ${device.pairingCode || device.childId?.slice(0, 8) || 'Unknown'}`
+    ? `Device ${(device.deviceId || device.childId)?.slice(0, 8) || 'Unknown'}`
     : rawModelName;
 
   const isOnline = device.isOnline ?? (device as any).online ?? false;
@@ -166,9 +166,9 @@ export const DeviceCard: React.FC<DeviceCardProps> = ({
           </div>
 
           <div>
-            <span className="block text-[10px] font-bold text-[#71807b] uppercase">PAIRING CODE</span>
-            <span className="font-mono font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/50 inline-block">
-              {device.pairingCode || '—'}
+            <span className="block text-[10px] font-bold text-[#71807b] uppercase">LIVE DATABASE PATH</span>
+            <span className="font-mono text-[11px] text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/50 inline-block">
+              /devices/{device.deviceId || device.childId}
             </span>
           </div>
 

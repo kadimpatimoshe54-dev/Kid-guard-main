@@ -51,7 +51,7 @@ class PairingStateModel {
   );
 }
 
-/// Remote parent command sent over /devices/{pairingCode}/control or /devices/{deviceId}/control
+/// Remote parent command sent over /devices/{deviceId}/control
 class RemoteCommandPayload {
   final String commandId;
   final String command; // 'startStream' | 'stopStream' | 'switchCamera' | 'toggleAudioMute' | 'startScreenShare' | 'stopScreenShare'

@@ -66,6 +66,14 @@ class _KidGuardChildAppState extends State<KidGuardChildApp> {
     setState(() => _isAuthenticated = true);
   }
 
+  Future<void> _signOut() async {
+    _viewModel?.dispose();
+    _viewModel = null;
+    await _authService.signOut();
+    if (!mounted) return;
+    setState(() => _isAuthenticated = false);
+  }
+
   @override
   void dispose() {
     _viewModel?.dispose();
@@ -86,7 +94,10 @@ class _KidGuardChildAppState extends State<KidGuardChildApp> {
           ? const Scaffold(body: Center(child: CircularProgressIndicator()))
           : !_isAuthenticated
               ? AuthScreen(onAuthenticated: _onAuthenticated)
-              : ChildHomeScreen(viewModel: _viewModel!),
+              : ChildHomeScreen(
+                  viewModel: _viewModel!,
+                  onSignOut: _signOut,
+                ),
     );
   }
 }

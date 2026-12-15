@@ -8,23 +8,23 @@ class GeofenceService {
   GeofenceService({DatabaseReference? root})
       : _root = root ?? FirebaseDatabase.instance.ref();
 
-  DatabaseReference _deviceRef(String deviceCode) =>
-      _root.child('devices').child(deviceCode);
+  DatabaseReference _deviceRef(String deviceId) =>
+      _root.child('devices').child(deviceId);
 
-  /// Adds or updates a circular Safe Zone under /devices/{deviceCode}/policy/safeZones/{zoneId}
+  /// Adds or updates a circular safe zone under /devices/{deviceId}/policy/safeZones/{zoneId}.
   Future<void> addSafeZone({
-    required String deviceCode,
+    required String deviceId,
     required String zoneId,
     required double lat,
     required double lon,
     double radiusMeters = 200.0,
     String? name,
   }) async {
-    final cleanDevice = deviceCode.trim();
+    final cleanDevice = deviceId.trim();
     final cleanZone = zoneId.trim();
 
     if (cleanDevice.isEmpty || cleanZone.isEmpty) {
-      throw ArgumentError('deviceCode and zoneId must not be empty');
+      throw ArgumentError('deviceId and zoneId must not be empty');
     }
 
     final zoneData = {
@@ -56,10 +56,10 @@ class GeofenceService {
 
   /// Removes a safe zone from the device's active policy
   Future<void> removeSafeZone({
-    required String deviceCode,
+    required String deviceId,
     required String zoneId,
   }) async {
-    final cleanDevice = deviceCode.trim();
+    final cleanDevice = deviceId.trim();
     final cleanZone = zoneId.trim();
 
     await _deviceRef(cleanDevice)
@@ -77,9 +77,9 @@ class GeofenceService {
   }
 
   /// Fetches all configured safe zones for a device
-  Future<Map<String, dynamic>> getSafeZones(String deviceCode) async {
+  Future<Map<String, dynamic>> getSafeZones(String deviceId) async {
     try {
-      final snapshot = await _deviceRef(deviceCode.trim())
+      final snapshot = await _deviceRef(deviceId.trim())
           .child('policy')
           .child('safeZones')
           .get();
@@ -96,8 +96,8 @@ class GeofenceService {
   }
 
   /// Real-time stream of safe zones configured for the device
-  Stream<Map<String, dynamic>> listenSafeZones(String deviceCode) {
-    return _deviceRef(deviceCode.trim())
+  Stream<Map<String, dynamic>> listenSafeZones(String deviceId) {
+    return _deviceRef(deviceId.trim())
         .child('policy')
         .child('safeZones')
         .onValue
@@ -109,8 +109,8 @@ class GeofenceService {
   }
 
   /// Real-time stream of geofence transition alerts (e.g., entered or exited zone)
-  Stream<List<Map<String, dynamic>>> listenGeofenceAlerts(String deviceCode, {int limit = 20}) {
-    return _deviceRef(deviceCode.trim())
+  Stream<List<Map<String, dynamic>>> listenGeofenceAlerts(String deviceId, {int limit = 20}) {
+    return _deviceRef(deviceId.trim())
         .child('geofenceAlerts')
         .limitToLast(limit)
         .onValue

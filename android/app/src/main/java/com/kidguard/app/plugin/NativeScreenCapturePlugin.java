@@ -580,7 +580,6 @@ public class NativeScreenCapturePlugin extends Plugin {
 
     @PluginMethod
     public void startHeartbeatService(PluginCall call) {
-        String pairingCode = call.getString("pairingCode");
         String deviceId = call.getString("deviceId");
         String uid = call.getString("uid");
         String idToken = call.getString("idToken");
@@ -611,7 +610,7 @@ public class NativeScreenCapturePlugin extends Plugin {
         String parentUid = call.getString("parentUid");
         try {
             HeartbeatRecoveryManager.setRecoveryEnabled(context, true);
-            HeartbeatRecoveryManager.saveCode(context, call.getString("pairingCode"));
+            HeartbeatRecoveryManager.saveCode(context, "");
             HeartbeatRecoveryManager.saveDeviceId(context, deviceId);
             HeartbeatRecoveryManager.saveUid(context, uid);
             HeartbeatRecoveryManager.saveParentUid(

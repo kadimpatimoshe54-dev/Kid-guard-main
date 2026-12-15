@@ -8,9 +8,9 @@ class KidGuardPolicyController {
   KidGuardPolicyController({DatabaseReference? root})
       : _root = root ?? FirebaseDatabase.instance.ref();
 
-  /// Stream listening to real-time parental policy changes under /devices/{deviceCode}/policy
-  Stream<Map<String, dynamic>> listenPolicy(String deviceCode) {
-    final policyRef = _root.child('devices').child(deviceCode).child('policy');
+  /// Stream listening to real-time parental policy changes under /devices/{deviceId}/policy
+  Stream<Map<String, dynamic>> listenPolicy(String deviceId) {
+    final policyRef = _root.child('devices').child(deviceId).child('policy');
 
     return policyRef.onValue.map((event) {
       final raw = event.snapshot.value;
@@ -47,10 +47,10 @@ class KidGuardPolicyController {
     });
   }
 
-  /// One-time fetch of current policy for deviceCode
-  Future<Map<String, dynamic>?> getPolicy(String deviceCode) async {
+  /// One-time fetch of current policy for deviceId
+  Future<Map<String, dynamic>?> getPolicy(String deviceId) async {
     try {
-      final snapshot = await _root.child('devices').child(deviceCode).child('policy').get();
+      final snapshot = await _root.child('devices').child(deviceId).child('policy').get();
       if (!snapshot.exists || snapshot.value == null || snapshot.value is! Map) {
         return null;
       }
@@ -62,9 +62,9 @@ class KidGuardPolicyController {
   }
 
   /// Sets or updates the appLockEnabled flag
-  Future<bool> setAppLockEnabled(String deviceCode, bool enabled) async {
+  Future<bool> setAppLockEnabled(String deviceId, bool enabled) async {
     try {
-      await _root.child('devices').child(deviceCode).child('policy').update({
+      await _root.child('devices').child(deviceId).child('policy').update({
         'appLockEnabled': enabled,
         'updatedAt': ServerValue.timestamp,
       });
@@ -76,10 +76,10 @@ class KidGuardPolicyController {
   }
 
   /// Sets the full map of blocked applications
-  Future<bool> setBlockedApps(String deviceCode, Map<String, bool> blockedApps) async {
+  Future<bool> setBlockedApps(String deviceId, Map<String, bool> blockedApps) async {
     try {
-      await _root.child('devices').child(deviceCode).child('policy').child('blockedApps').set(blockedApps);
-      await _root.child('devices').child(deviceCode).child('policy').update({
+      await _root.child('devices').child(deviceId).child('policy').child('blockedApps').set(blockedApps);
+      await _root.child('devices').child(deviceId).child('policy').update({
         'updatedAt': ServerValue.timestamp,
       });
       return true;
@@ -90,15 +90,15 @@ class KidGuardPolicyController {
   }
 
   /// Toggles blocking state for a single package
-  Future<bool> toggleBlockedApp(String deviceCode, String packageName, bool isBlocked) async {
+  Future<bool> toggleBlockedApp(String deviceId, String packageName, bool isBlocked) async {
     try {
-      final ref = _root.child('devices').child(deviceCode).child('policy').child('blockedApps').child(packageName);
+      final ref = _root.child('devices').child(deviceId).child('policy').child('blockedApps').child(packageName);
       if (isBlocked) {
         await ref.set(true);
       } else {
         await ref.remove();
       }
-      await _root.child('devices').child(deviceCode).child('policy').update({
+      await _root.child('devices').child(deviceId).child('policy').update({
         'updatedAt': ServerValue.timestamp,
       });
       return true;
@@ -109,11 +109,11 @@ class KidGuardPolicyController {
   }
 
   /// Updates arbitrary policy properties
-  Future<bool> updatePolicy(String deviceCode, Map<String, dynamic> policyUpdates) async {
+  Future<bool> updatePolicy(String deviceId, Map<String, dynamic> policyUpdates) async {
     try {
       final updates = Map<String, dynamic>.from(policyUpdates);
       updates['updatedAt'] = ServerValue.timestamp;
-      await _root.child('devices').child(deviceCode).child('policy').update(updates);
+      await _root.child('devices').child(deviceId).child('policy').update(updates);
       return true;
     } catch (e) {
       debugPrint("KidGuardPolicyController: Error updating policy: $e");
