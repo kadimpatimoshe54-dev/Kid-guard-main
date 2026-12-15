@@ -194,6 +194,7 @@ class ChildViewModel extends ChangeNotifier {
   Future<void> _initializeDevice() async {
     final authUser = await AuthService().ensureAuthenticatedUser();
     _childUid = authUser.uid;
+    _accountUid = authUser.uid;
 
     // 1. Fetch real physical Android hardware device model and stable ID
     await _detectPhysicalHardwareInfo();
@@ -218,34 +219,38 @@ class ChildViewModel extends ChangeNotifier {
     // 5. Restore an existing parent binding before creating a pending bind.
     final deviceData = await _rtdbClient.getPath('devices/$_deviceId');
     final storedParentUid = deviceData is Map
-        ? deviceData['parentUid']?.toString()
+        ? deviceData['parentUid']?.toString().trim()
         : null;
-    if (storedParentUid != null && storedParentUid.isNotEmpty) {
+    final deviceStatus =
+        deviceData is Map ? deviceData['status']?.toString() : null;
+
+    if (storedParentUid != null &&
+        storedParentUid.isNotEmpty &&
+        deviceStatus != 'unpaired') {
       _parentUid = storedParentUid;
-      final legacyCode = deviceData is Map
-          ? deviceData['pairingCode']?.toString()
-          : null;
-      if (legacyCode != null) {
-        await _clearConsumedPairingCode(legacyCode);
-      }
       _isPaired = true;
+      _pairingCode = '';
+      await _clearPairingArtifacts();
       _onPairingSuccess();
       _startPairingCheckTimer();
       notifyListeners();
     } else {
-      _parentUid = _accountUid;
+      _parentUid = null;
+      _isPaired = false;
       final accountChild = await _rtdbClient.getPath(
         'parents/${_accountUid!}/children/$_deviceId',
       );
+      final childParentUid = accountChild is Map
+          ? accountChild['parentUid']?.toString().trim()
+          : null;
       if (accountChild is Map &&
-          accountChild['parentUid'] is String &&
-          (accountChild['parentUid'] as String).isNotEmpty) {
-        _parentUid = accountChild['parentUid'].toString();
-        final legacyCode = accountChild['pairingCode']?.toString();
-        if (legacyCode != null) {
-          await _clearConsumedPairingCode(legacyCode);
-        }
+          accountChild['status'] == 'paired' &&
+          childParentUid != null &&
+          childParentUid.isNotEmpty) {
+        _parentUid = childParentUid;
         _isPaired = true;
+        _pairingCode = '';
+        await _clearPairingArtifacts();
         _onPairingSuccess();
         _startPairingCheckTimer();
         notifyListeners();
@@ -310,6 +315,25 @@ class ChildViewModel extends ChangeNotifier {
     final childUid = _childUid;
     if (childUid == null) throw StateError('Child Firebase Auth UID is unavailable.');
     final database = FirebaseDatabase.instance;
+
+    final stableSnapshot = await database.ref('devices/$_deviceId').get();
+    final stableData = stableSnapshot.value;
+    if (stableData is Map) {
+      final stableParentUid = stableData['parentUid']?.toString();
+      final stableStatus = stableData['status']?.toString();
+      if (stableParentUid != null &&
+          stableParentUid.isNotEmpty &&
+          stableStatus != 'unpaired') {
+        _parentUid = stableParentUid;
+        _pairingCode = '';
+        await _clearPairingArtifacts();
+        _isPaired = true;
+        _onPairingSuccess();
+        notifyListeners();
+        return;
+      }
+    }
+
     final pendingSnapshot = await database
         .ref('pending_binds')
         .orderByChild('childUid')
@@ -323,19 +347,12 @@ class ChildViewModel extends ChangeNotifier {
         if (entry.value is! Map) continue;
         final record = Map<String, dynamic>.from(entry.value as Map);
         if (!forceNewCode &&
-            record['status'] == 'paired' &&
-            record['parentUid'] is String &&
-            (record['parentUid'] as String).isNotEmpty &&
-            record['deviceId'] == _deviceId) {
-          _pairingCode = key;
-          return;
-        }
-        if (!forceNewCode &&
             record['status'] == 'pending_bind' &&
             record['pairingCode'] == key &&
             record['deviceId'] == _deviceId) {
           _pairingCode = key;
           await _writePendingBindRecords(record);
+          notifyListeners();
           return;
         }
         if (record['childUid'] == childUid) {
@@ -400,6 +417,7 @@ class ChildViewModel extends ChangeNotifier {
       _pairingCode = code;
       try {
         await _writePendingBindRecords(record);
+        notifyListeners();
         return;
       } catch (_) {
         _pairingCode = '';
@@ -426,6 +444,68 @@ class ChildViewModel extends ChangeNotifier {
       'devices/$_deviceId/status': 'pending_bind',
       'user_pairing_codes/$childUid': code,
     });
+  }
+
+  Future<void> _clearPairingArtifacts() async {
+    final childUid = _childUid;
+    if (childUid == null) return;
+    _pairingCode = '';
+
+    final database = FirebaseDatabase.instance;
+    final storedCode =
+        (await database.ref('user_pairing_codes/$childUid').get()).value?.toString();
+
+    final codesToClear = <String>{
+      if (storedCode != null &&
+          RegExp(r'^FG-[A-Z0-9]{6}$').hasMatch(storedCode))
+        storedCode,
+    };
+
+    final pendingSnapshot = await database
+        .ref('pending_binds')
+        .orderByChild('childUid')
+        .equalTo(childUid)
+        .get();
+    final pending = pendingSnapshot.value;
+    if (pending is Map) {
+      for (final entry in pending.entries) {
+        final code = entry.key.toString();
+        if (entry.value is Map &&
+            (entry.value as Map)['childUid']?.toString() == childUid) {
+          codesToClear.add(code);
+        }
+      }
+    }
+
+    for (final code in codesToClear) {
+      try {
+        await database.ref('pending_binds/$code').remove();
+      } catch (e) {
+        debugPrint('Could not remove pending_binds/$code: $e');
+      }
+      try {
+        await database.ref('pairings/$code').remove();
+      } catch (e) {
+        debugPrint('Could not remove pairings/$code: $e');
+      }
+      try {
+        await database.ref('devices/$code').remove();
+      } catch (e) {
+        debugPrint('Could not remove devices/$code: $e');
+      }
+    }
+
+    try {
+      await database.ref('user_pairing_codes/$childUid').remove();
+    } catch (e) {
+      debugPrint('Could not remove user_pairing_codes/$childUid: $e');
+    }
+
+    try {
+      await database.ref('devices/$_deviceId/pairingCode').remove();
+    } catch (e) {
+      debugPrint('Could not remove devices/$_deviceId/pairingCode: $e');
+    }
   }
 
   Future<void> _clearConsumedPairingCode(String code) async {
@@ -490,7 +570,7 @@ class ChildViewModel extends ChangeNotifier {
           : null;
       if (parentUid != null && parentUid.isNotEmpty) {
         _parentUid = parentUid;
-        _markPaired(parentUid);
+        await _markPaired(parentUid);
         return;
       }
 
@@ -500,15 +580,16 @@ class ChildViewModel extends ChangeNotifier {
         'parents/$accountUid/children/$_deviceId',
       );
       if (deviceData is Map && deviceData['status'] == 'paired') {
-        _markPaired(deviceData['parentUid']?.toString() ?? accountUid);
+        await _markPaired(deviceData['parentUid']?.toString() ?? accountUid);
       }
     });
   }
 
-  void _markPaired(String parentUid) {
+  Future<void> _markPaired(String parentUid) async {
     _parentUid = parentUid;
     _isPaired = true;
     _pairingCode = '';
+    await _clearPairingArtifacts();
     _onPairingSuccess();
     notifyListeners();
   }
@@ -520,7 +601,7 @@ class ChildViewModel extends ChangeNotifier {
     await cameraStreamService.stopStream(_deviceId);
     await screenMirrorService.stopScreenShare(deviceId: _deviceId);
     await audioStreamService.stopAudioStream(_deviceId);
-    _parentUid = _accountUid;
+    _parentUid = null;
     _isPaired = false;
     _pairingCode = '';
     try {
@@ -795,7 +876,7 @@ class ChildViewModel extends ChangeNotifier {
       'devices/$_deviceId/pairingCode': null,
     });
 
-    _parentUid = _accountUid;
+    _parentUid = null;
     _isPaired = false;
     await _publishPendingBind();
     _startPairingCheckTimer();
@@ -808,6 +889,24 @@ class ChildViewModel extends ChangeNotifier {
       throw ArgumentError.value(deviceCode, 'deviceCode', 'Not this child device.');
     }
     await unlinkDevice();
+  }
+
+  /// Resets transient session state before signing out or switching accounts.
+  void resetSessionForSignOut() {
+    _pairingCheckTimer?.cancel();
+    _heartbeatTimer?.cancel();
+    _pairingCheckTimer = null;
+    _heartbeatTimer = null;
+    _heartbeatWriteInFlight = false;
+    _handlingParentUnlink = false;
+    _initializationStarted = false;
+    _isPaired = false;
+    _pairingCode = '';
+    _parentUid = null;
+    _childUid = null;
+    _childId = null;
+    _accountUid = null;
+    notifyListeners();
   }
 
   String _generateFlashGetCode() {

@@ -631,6 +631,13 @@ const AppContent: React.FC = () => {
   const [pairingCode, setPairingCode] = useState<string>('');
   const [childHardwareId, setChildHardwareId] = useState<string>('');
   const [childParentUid, setChildParentUid] = useState<string>('');
+  const [childPairingStateResolvedFor, setChildPairingStateResolvedFor] = useState('');
+  const childPairingStateKey = currentUser && childHardwareId
+    ? `${currentUser.uid}:${childHardwareId}`
+    : '';
+  const childPairingStateResolved =
+    childPairingStateKey !== '' &&
+    childPairingStateResolvedFor === childPairingStateKey;
   const pairingCodeOwnerUidRef = useRef<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
   const lastTelemetryPushRef = useRef<number>(0);
@@ -712,12 +719,15 @@ const AppContent: React.FC = () => {
     if (selectedRole !== 'child' || !currentUser) {
       pairingCodeOwnerUidRef.current = null;
       setPairingCode('');
+      setChildParentUid('');
+      setChildPairingStateResolvedFor('');
       return;
     }
     if (pairingCodeOwnerUidRef.current !== currentUser.uid) {
       pairingCodeOwnerUidRef.current = currentUser.uid;
       setPairingCode('');
       setChildParentUid('');
+      setChildPairingStateResolvedFor('');
     }
   }, [selectedRole, currentUser?.uid]);
 
@@ -727,6 +737,7 @@ const AppContent: React.FC = () => {
       !currentUser ||
       !auth ||
       !childHardwareId ||
+      !childPairingStateResolved ||
       childParentUid ||
       pairingCode
     ) return;
@@ -742,7 +753,7 @@ const AppContent: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [selectedRole, currentUser?.uid, childHardwareId, deviceModel, childParentUid, pairingCode, showToast]);
+  }, [selectedRole, currentUser?.uid, childHardwareId, childPairingStateResolved, deviceModel, childParentUid, pairingCode, showToast]);
 
   useEffect(() => {
     if (selectedRole === 'child' && childHardwareId) {
@@ -827,14 +838,22 @@ const AppContent: React.FC = () => {
   }, [selectedRole, currentUser?.uid, childHardwareId]);
 
   useEffect(() => {
-    if (selectedRole !== 'child' || !database || !childHardwareId) return;
+    if (selectedRole !== 'child' || !database || !currentUser || !childHardwareId) return;
     let active = true;
+    const resolvedFor = `${currentUser.uid}:${childHardwareId}`;
     const restorePairingState = async () => {
       const deviceSnap = await get(ref(database, `devices/${childHardwareId}`));
       const device = deviceSnap.val();
-      const parentUid = typeof device?.parentUid === 'string' ? device.parentUid : '';
-      if (!active || !parentUid) return;
+      const parentUid =
+        typeof device?.parentUid === 'string' &&
+        device.status !== 'unpaired' &&
+        device.isPaired !== false
+          ? device.parentUid
+          : '';
+      if (!active) return;
       setChildParentUid(parentUid);
+      setChildPairingStateResolvedFor(resolvedFor);
+      if (!parentUid) return;
       if (parentUid) setPairingCode('');
       if (parentUid && auth.currentUser?.uid) {
         localStorage.removeItem(`kidguard_locked_pairing_code_${auth.currentUser.uid}`);
@@ -849,10 +868,12 @@ const AppContent: React.FC = () => {
     };
     void restorePairingState().catch((error: unknown) => {
       console.error('[KidGuard] Failed to restore child pairing state:', error);
+      if (active) setChildPairingStateResolvedFor(resolvedFor);
     });
     const unsubscribe = onValue(ref(database, `devices/${childHardwareId}/parentUid`), (snap) => {
       const parentUid = typeof snap.val() === 'string' ? snap.val() : '';
       setChildParentUid(parentUid);
+      setChildPairingStateResolvedFor(resolvedFor);
       if (parentUid) {
         setPairingCode('');
         if (auth.currentUser?.uid) {
@@ -866,7 +887,7 @@ const AppContent: React.FC = () => {
       unregisterCleanup();
       unsubscribe();
     };
-  }, [selectedRole, childHardwareId]);
+  }, [selectedRole, currentUser?.uid, childHardwareId]);
 
   useEffect(() => {
     if (selectedRole !== 'child' || !navigator.wakeLock) return;
@@ -2737,7 +2758,11 @@ const AppContent: React.FC = () => {
                   )}
                 </button>
               ) : (
-                <span className="text-xs text-white/70">Preparing pairing code…</span>
+                <span className="text-xs text-white/70">
+                  {childPairingStateResolved
+                    ? 'Preparing pairing code…'
+                    : 'Checking device binding…'}
+                </span>
               )}
             </div>
 

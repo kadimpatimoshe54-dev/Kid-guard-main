@@ -67,6 +67,7 @@ class _KidGuardChildAppState extends State<KidGuardChildApp> {
   }
 
   Future<void> _signOut() async {
+    _viewModel?.resetSessionForSignOut();
     _viewModel?.dispose();
     _viewModel = null;
     await _authService.signOut();
