@@ -54,6 +54,7 @@ export const AddChildModal: React.FC<AddChildModalProps> = ({ onClose, onPair })
         // 2. కస్టమ్ ఎర్రర్ హ్యాండ్లింగ్ (డేటా లేకపోతే)
         throw new Error('ఈ బైండింగ్ కోడ్తో ఎలాంటి డివైస్ కనెక్ట్ కాలేదు. దయచేసి చైల్డ్ డివైస్లో కోడ్ సరిచూసుకోండి.');
       }
+      setError(null);
       setSearchResult(result);
       if (!modelName) {
         setModelName(result.deviceModelName);
@@ -69,6 +70,7 @@ export const AddChildModal: React.FC<AddChildModalProps> = ({ onClose, onPair })
 
   const handleLink = async (e: React.FormEvent) => {
     e.preventDefault();
+    setError(null);
     const cleanCode = code.trim().toUpperCase();
     if (!cleanCode || cleanCode.length < 6) {
       setError('దయచేసి సరైన 6 అక్షరాల బైండింగ్ కోడ్ (ఉదా. FG-XXXXXX) ఎంటర్ చేయండి.');
@@ -76,7 +78,6 @@ export const AddChildModal: React.FC<AddChildModalProps> = ({ onClose, onPair })
     }
 
     setIsSubmitting(true);
-    setError(null);
 
     try {
       const finalModelName = modelName.trim() || searchResult?.deviceModelName || `Android Device (${cleanCode})`;

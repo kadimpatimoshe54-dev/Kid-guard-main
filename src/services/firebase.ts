@@ -464,14 +464,15 @@ export const pairChildDevice = async (parentUid: string, code: string, customMod
     [`devices/${deviceId}/ts`]: now,
   });
 
-  // Keep the claimed pending record until all other code aliases are removed;
-  // its parentUid is used by the RTDB rules to authorize those deletions.
-  await remove(ref(db, `pairings/${c}`));
-  await remove(ref(db, `devices/${c}`));
-  await remove(ref(db, `user_pairing_codes/${childUid}`));
+  await Promise.allSettled([
+    remove(ref(db, `pairings/${c}`)),
+    remove(ref(db, `devices/${c}`)),
+    remove(ref(db, `user_pairing_codes/${childUid}`)),
+    remove(ref(db, `devices/${deviceId}/pairingCode`)),
+  ]);
   await remove(ref(db, `pending_binds/${c}`));
 
-  return { ...deviceRecord, pairingCode: deviceId } as any;
+  return { ...deviceRecord, pairingCode: null } as any;
 };
 
 export const deleteChildDevice = async (

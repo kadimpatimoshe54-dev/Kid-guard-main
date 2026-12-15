@@ -133,12 +133,12 @@ export const claimCode = async (
   const initial = (await get(pendingRef)).val();
   if (
     !isPendingBinding(initial) ||
-    initial.pairingCode !== c
+    norm(initial.pairingCode) !== c
   ) {
     throw new Error("This pairing code is invalid, expired, or already claimed by another parent.");
   }
   if (initial.status === "paired" && initial.parentUid === uid) {
-    return { ...initial, code: c };
+    return { ...initial, pairingCode: c, code: c };
   }
   if (initial.status !== "pending_bind" || initial.parentUid != null) {
     throw new Error("This pairing code is invalid, expired, or already claimed by another parent.");
@@ -148,28 +148,37 @@ export const claimCode = async (
   const binding = await runTransaction(
     pendingRef,
     (pending) => {
+      if (pending === null) return null;
       if (
         !isPendingBinding(pending) ||
-        pending.pairingCode !== c ||
+        norm(pending.pairingCode) !== c ||
         pending.status !== "pending_bind" ||
         pending.parentUid != null
       ) {
         return;
       }
-      return { ...pending, parentUid: uid, status: "paired", pairedAt };
+      return {
+        ...pending,
+        pairingCode: c,
+        createdAt: typeof pending.createdAt === "number" ? pending.createdAt : pairedAt,
+        parentUid: uid,
+        status: "paired",
+        pairedAt,
+      };
     },
     { applyLocally: false }
   );
   const claimed = binding.snapshot.val();
   if (
+    !binding.committed ||
     !isPendingBinding(claimed) ||
-    claimed.pairingCode !== c ||
+    norm(claimed.pairingCode) !== c ||
     claimed.status !== "paired" ||
     claimed.parentUid !== uid
   ) {
     throw new Error("This pairing code is invalid, expired, or already claimed by another parent.");
   }
-  return { ...claimed, code: c };
+  return { ...claimed, pairingCode: c, code: c };
 };
 
 export const startHeartbeat = (deviceId: string) => {
