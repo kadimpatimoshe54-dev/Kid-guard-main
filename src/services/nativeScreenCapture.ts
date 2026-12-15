@@ -63,10 +63,23 @@ export interface NativeActiveStreams {
   screen: boolean;
 }
 
+export interface NativeProtectionControlState {
+  masterOn: boolean;
+  heartbeatOn: boolean;
+  cameraOn: boolean;
+  microphoneOn: boolean;
+  mirrorOn: boolean;
+  locationOn: boolean;
+  statusLabel: string;
+  statusColor: string;
+  lastError: string;
+}
+
 export interface NativeBackgroundSetupStatus {
   batteryOptimizationIgnored: boolean;
   cameraGranted: boolean;
   microphoneGranted: boolean;
+  locationGranted: boolean;
   locationAlwaysGranted: boolean;
   notificationsGranted: boolean;
 }
@@ -75,7 +88,18 @@ interface NativeScreenCapturePlugin {
   requestCameraNotificationPermission(): Promise<{ granted: boolean }>;
   requestStreamingPermissions(): Promise<{ granted: boolean }>;
   requestAudioPermission(): Promise<{ granted: boolean }>;
+  requestLocationPermission(): Promise<{ granted: boolean }>;
   getBackgroundSetupStatus(): Promise<NativeBackgroundSetupStatus>;
+  getHeartbeatServiceStatus(): Promise<{ active: boolean }>;
+  getProtectionControlState(): Promise<NativeProtectionControlState>;
+  setProtectionMaster(options: { enabled: boolean }): Promise<NativeProtectionControlState>;
+  applyProtectionSubSwitches(options: {
+    heartbeat: boolean;
+    camera: boolean;
+    microphone: boolean;
+    mirror: boolean;
+    location: boolean;
+  }): Promise<NativeProtectionControlState>;
   requestBatteryOptimizationExemption(): Promise<void>;
   openAppSettings(): Promise<void>;
   startHeartbeatService(options: NativeHeartbeatOptions): Promise<void>;

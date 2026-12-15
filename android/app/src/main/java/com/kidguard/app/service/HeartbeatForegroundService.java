@@ -38,6 +38,7 @@ public final class HeartbeatForegroundService extends Service {
     private static final String CHANNEL_ID = "kidguard_heartbeat_quiet_v2";
     private static final int NOTIFICATION_ID = 1044;
     private static final long HEARTBEAT_INTERVAL_MS = 15_000L;
+    private static volatile boolean foregroundActive;
 
     private ExecutorService executor;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -242,6 +243,11 @@ public final class HeartbeatForegroundService extends Service {
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
+        foregroundActive = true;
+    }
+
+    public static boolean isForegroundActive() {
+        return foregroundActive;
     }
 
     private void createNotificationChannel() {
@@ -266,6 +272,7 @@ public final class HeartbeatForegroundService extends Service {
     @Override
     public void onDestroy() {
         destroyed = true;
+        foregroundActive = false;
         handler.removeCallbacks(heartbeatRunnable);
         ensureRecoveryScheduled();
         if (executor != null) executor.shutdownNow();

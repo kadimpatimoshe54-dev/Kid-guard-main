@@ -281,6 +281,23 @@ public class CameraForegroundService extends Service {
         }
     }
 
+    public static void cancelPendingStarts() {
+        pendingCameraStartIntent = null;
+        pendingAudioStartIntent = null;
+        pendingCameraRecovery = false;
+        pendingAudioRecovery = false;
+    }
+
+    public static void cancelPendingStart(String streamMode) {
+        if ("audio".equals(streamMode)) {
+            pendingAudioStartIntent = null;
+            pendingAudioRecovery = false;
+        } else if ("camera".equals(streamMode)) {
+            pendingCameraStartIntent = null;
+            pendingCameraRecovery = false;
+        }
+    }
+
     public static void queuePendingStart(
             Context context,
             String streamMode,

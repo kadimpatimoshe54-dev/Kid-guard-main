@@ -23,6 +23,8 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import com.getcapacitor.PermissionState;
+import com.kidguard.app.MainActivity;
+import com.kidguard.app.control.KidGuardController;
 import com.kidguard.app.service.CameraForegroundService;
 import com.kidguard.app.service.AudioForegroundService;
 import com.kidguard.app.service.HeartbeatFirebaseMessagingService;
@@ -43,7 +45,11 @@ import java.util.Map;
             Manifest.permission.CAMERA,
             Manifest.permission.RECORD_AUDIO
         }),
-        @Permission(alias = "audio", strings = { Manifest.permission.RECORD_AUDIO })
+        @Permission(alias = "audio", strings = { Manifest.permission.RECORD_AUDIO }),
+        @Permission(alias = "location", strings = {
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        })
     }
 )
 public class NativeScreenCapturePlugin extends Plugin {
@@ -170,6 +176,34 @@ public class NativeScreenCapturePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void requestLocationPermission(PluginCall call) {
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Unable to request location permission because plugin context is unavailable.");
+            return;
+        }
+        if (isPermissionGranted(context, Manifest.permission.ACCESS_FINE_LOCATION) &&
+                isPermissionGranted(context, Manifest.permission.ACCESS_COARSE_LOCATION)) {
+            JSObject result = new JSObject();
+            result.put("granted", true);
+            call.resolve(result);
+            return;
+        }
+        requestPermissionForAlias("location", call, "locationPermissionResult");
+    }
+
+    @PermissionCallback
+    private void locationPermissionResult(PluginCall call) {
+        Context context = getContext();
+        boolean granted = context != null &&
+                isPermissionGranted(context, Manifest.permission.ACCESS_FINE_LOCATION) &&
+                isPermissionGranted(context, Manifest.permission.ACCESS_COARSE_LOCATION);
+        JSObject result = new JSObject();
+        result.put("granted", granted);
+        call.resolve(result);
+    }
+
+    @PluginMethod
     public void getBackgroundSetupStatus(PluginCall call) {
         Context context = getContext();
         if (context == null) {
@@ -182,6 +216,9 @@ public class NativeScreenCapturePlugin extends Plugin {
                         android.content.pm.PackageManager.PERMISSION_GRANTED ||
                 context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
                         android.content.pm.PackageManager.PERMISSION_GRANTED;
+        boolean preciseLocationGranted =
+                isPermissionGranted(context, Manifest.permission.ACCESS_FINE_LOCATION) &&
+                isPermissionGranted(context, Manifest.permission.ACCESS_COARSE_LOCATION);
         boolean locationAlwaysGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
                 ? locationGranted
                 : context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
@@ -195,6 +232,7 @@ public class NativeScreenCapturePlugin extends Plugin {
         );
         result.put("cameraGranted", isPermissionGranted(context, Manifest.permission.CAMERA));
         result.put("microphoneGranted", isPermissionGranted(context, Manifest.permission.RECORD_AUDIO));
+        result.put("locationGranted", preciseLocationGranted);
         result.put("locationAlwaysGranted", locationAlwaysGranted);
         result.put(
                 "notificationsGranted",
@@ -202,6 +240,97 @@ public class NativeScreenCapturePlugin extends Plugin {
                         isPermissionGranted(context, Manifest.permission.POST_NOTIFICATIONS)
         );
         call.resolve(result);
+    }
+
+    @PluginMethod
+    public void getHeartbeatServiceStatus(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("active", HeartbeatForegroundService.isForegroundActive());
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void getProtectionControlState(PluginCall call) {
+        KidGuardController controller = getKidGuardController(call);
+        if (controller == null) return;
+        call.resolve(protectionControlState(controller));
+    }
+
+    @PluginMethod
+    public void setProtectionMaster(PluginCall call) {
+        Boolean enabled = call.getBoolean("enabled");
+        if (enabled == null) {
+            call.reject("The master switch state is required.");
+            return;
+        }
+        KidGuardController controller = getKidGuardController(call);
+        if (controller == null) return;
+        try {
+            controller.setMasterOn(enabled, CameraForegroundService.isAppVisible());
+            call.resolve(protectionControlState(controller));
+        } catch (RuntimeException error) {
+            call.reject("Unable to apply the master switch: " + error.getMessage(), error);
+        }
+    }
+
+    @PluginMethod
+    public void applyProtectionSubSwitches(PluginCall call) {
+        Boolean heartbeat = call.getBoolean("heartbeat");
+        Boolean camera = call.getBoolean("camera");
+        Boolean microphone = call.getBoolean("microphone");
+        Boolean mirror = call.getBoolean("mirror");
+        Boolean location = call.getBoolean("location");
+        if (heartbeat == null || camera == null || microphone == null ||
+                mirror == null || location == null) {
+            call.reject("All protection switch states are required.");
+            return;
+        }
+        KidGuardController controller = getKidGuardController(call);
+        if (controller == null) return;
+        try {
+            controller.applySubSwitches(
+                    heartbeat,
+                    camera,
+                    microphone,
+                    mirror,
+                    location,
+                    CameraForegroundService.isAppVisible()
+            );
+            call.resolve(protectionControlState(controller));
+        } catch (RuntimeException error) {
+            call.reject("Unable to apply protection switches: " + error.getMessage(), error);
+        }
+    }
+
+    private KidGuardController getKidGuardController(PluginCall call) {
+        Activity activity = getActivity();
+        if (!(activity instanceof MainActivity)) {
+            call.reject("Protection controls are unavailable because the main activity is missing.");
+            return null;
+        }
+        KidGuardController controller = ((MainActivity) activity).getKidGuardController();
+        if (controller == null) {
+            call.reject("Protection controls are not initialized yet.");
+            return null;
+        }
+        return controller;
+    }
+
+    private JSObject protectionControlState(KidGuardController controller) {
+        JSObject result = new JSObject();
+        result.put("masterOn", controller.isMasterOn());
+        result.put("heartbeatOn", controller.isHeartbeatOn());
+        result.put("cameraOn", controller.isCameraOn());
+        result.put("microphoneOn", controller.isMicOn());
+        result.put("mirrorOn", controller.isMirrorOn());
+        result.put("locationOn", controller.isLocationOn());
+        result.put("statusLabel", controller.getStatusLabel());
+        result.put(
+                "statusColor",
+                String.format(Locale.ROOT, "#%06X", 0xFFFFFF & controller.getStatusColor())
+        );
+        result.put("lastError", controller.getLastError());
+        return result;
     }
 
     @PluginMethod
@@ -311,6 +440,17 @@ public class NativeScreenCapturePlugin extends Plugin {
         Context context = getContext();
         if (context == null) {
             call.reject("Unable to start the native " + mode + " stream because plugin context is unavailable.");
+            return;
+        }
+        boolean enabled = "camera".equals(mode)
+                ? KidGuardController.isCameraEnabled(context)
+                : KidGuardController.isMicEnabled(context);
+        if (!enabled) {
+            call.reject("Enable the " + mode + " switch on the child device before starting this stream.");
+            return;
+        }
+        if (!KidGuardController.hasAllRequiredPermissions(context)) {
+            call.reject("Complete the required permission setup before starting this stream.");
             return;
         }
         String deviceId = call.getString("deviceId").trim().toUpperCase(Locale.ROOT);
@@ -462,6 +602,11 @@ public class NativeScreenCapturePlugin extends Plugin {
             call.reject("Unable to schedule the device heartbeat sync because plugin context is unavailable.");
             return;
         }
+        if (!KidGuardController.isMasterEnabled(context) ||
+                !KidGuardController.isHeartbeatEnabled(context)) {
+            call.reject("Heartbeat sync is disabled by the protection switches.");
+            return;
+        }
 
         String parentUid = call.getString("parentUid");
         try {
@@ -601,6 +746,19 @@ public class NativeScreenCapturePlugin extends Plugin {
             call.reject("Authenticated screen-stream configuration is missing.");
             return;
         }
+        Context context = getContext();
+        if (context == null) {
+            call.reject("Unable to start screen capture because plugin context is unavailable.");
+            return;
+        }
+        if (!KidGuardController.isMirrorEnabled(context)) {
+            call.reject("Enable the screen-mirroring switch on the child device before sharing.");
+            return;
+        }
+        if (!KidGuardController.hasAllRequiredPermissions(context)) {
+            call.reject("Complete the required permission setup before sharing the screen.");
+            return;
+        }
         if (projectionStartPending) {
             call.reject("A screen capture request is already in progress.");
             return;
@@ -614,11 +772,6 @@ public class NativeScreenCapturePlugin extends Plugin {
             started.put("started", true);
             started.put("status", "started");
             call.resolve(started);
-            return;
-        }
-        Context context = getContext();
-        if (context == null) {
-            call.reject("Unable to start screen capture because plugin context is unavailable.");
             return;
         }
         Activity activity = getActivity();

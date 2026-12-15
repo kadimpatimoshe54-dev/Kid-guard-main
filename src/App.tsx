@@ -58,7 +58,11 @@ import {
   syncDeviceName
 } from './services/firebase';
 import { getPeerConfiguration, startChildWebRTCSession, startChildScreenShareSession } from './services/webrtc';
-import { NativeBackgroundSetupStatus, NativeScreenCapture } from './services/nativeScreenCapture';
+import {
+  NativeBackgroundSetupStatus,
+  NativeProtectionControlState,
+  NativeScreenCapture,
+} from './services/nativeScreenCapture';
 import { pushNotif } from './services/notifPipeline';
 import { ref, update, get, onValue } from 'firebase/database';
 import { ParentChildDevice, ConsoleNavSection, DeviceTelemetryData } from './types';
@@ -220,6 +224,10 @@ const AppContent: React.FC = () => {
   const [rememberRole, setRememberRole] = useState<boolean>(true);
   const [backgroundSetupStatus, setBackgroundSetupStatus] =
     useState<NativeBackgroundSetupStatus | null>(null);
+  const [isRequestingSetupPermissions, setIsRequestingSetupPermissions] = useState(false);
+  const [heartbeatServiceActive, setHeartbeatServiceActive] = useState(false);
+  const [protectionControlState, setProtectionControlState] =
+    useState<NativeProtectionControlState | null>(null);
 
   const [emailInput, setEmailInput] = useState<string>('');
   const [passwordInput, setPasswordInput] = useState<string>('');
@@ -239,6 +247,85 @@ const AppContent: React.FC = () => {
     }, 3200);
   }, []);
 
+  const isAndroidChildApp =
+    selectedRole === 'child' &&
+    Capacitor.getPlatform() === 'android' &&
+    Capacitor.isPluginAvailable('NativeScreenCapture');
+
+  const refreshBackgroundSetupStatus = useCallback(async () => {
+    return NativeScreenCapture.getBackgroundSetupStatus();
+  }, []);
+
+  const refreshProtectionControlState = useCallback(async () => {
+    return NativeScreenCapture.getProtectionControlState();
+  }, []);
+
+  const applyProtectionSubSwitches = useCallback(async (
+    state: NativeProtectionControlState,
+    updates: Partial<Pick<
+      NativeProtectionControlState,
+      'heartbeatOn' | 'cameraOn' | 'microphoneOn' | 'mirrorOn' | 'locationOn'
+    >>
+  ) => {
+    try {
+      const nextState = await NativeScreenCapture.applyProtectionSubSwitches({
+        heartbeat: updates.heartbeatOn ?? state.heartbeatOn,
+        camera: updates.cameraOn ?? state.cameraOn,
+        microphone: updates.microphoneOn ?? state.microphoneOn,
+        mirror: updates.mirrorOn ?? state.mirrorOn,
+        location: updates.locationOn ?? state.locationOn,
+      });
+      setProtectionControlState(nextState);
+    } catch (error) {
+      console.error('[KidGuard] Failed to apply protection switches:', error);
+      showToast(error instanceof Error ? error.message : 'Unable to apply protection switches.');
+      void refreshProtectionControlState()
+        .then(setProtectionControlState)
+        .catch((refreshError: unknown) => {
+          console.error('[KidGuard] Failed to refresh protection switch state:', refreshError);
+        });
+    }
+  }, [refreshProtectionControlState, showToast]);
+
+  const setProtectionMaster = useCallback(async (enabled: boolean) => {
+    try {
+      const nextState = await NativeScreenCapture.setProtectionMaster({ enabled });
+      setProtectionControlState(nextState);
+    } catch (error) {
+      console.error('[KidGuard] Failed to apply the protection master switch:', error);
+      showToast(error instanceof Error ? error.message : 'Unable to apply the master switch.');
+      void refreshProtectionControlState()
+        .then(setProtectionControlState)
+        .catch((refreshError: unknown) => {
+          console.error('[KidGuard] Failed to refresh protection switch state:', refreshError);
+        });
+    }
+  }, [refreshProtectionControlState, showToast]);
+
+  const requestSetupPermissions = useCallback(async () => {
+    setIsRequestingSetupPermissions(true);
+    try {
+      await NativeScreenCapture.requestStreamingPermissions();
+      await NativeScreenCapture.requestLocationPermission();
+      await NativeScreenCapture.requestCameraNotificationPermission();
+      const status = await refreshBackgroundSetupStatus();
+      setBackgroundSetupStatus(status);
+      if (
+        !status.cameraGranted ||
+        !status.microphoneGranted ||
+        !status.locationGranted ||
+        !status.notificationsGranted
+      ) {
+        showToast('Some required permissions are still missing.');
+      }
+    } catch (error) {
+      console.error('[KidGuard] Failed to complete first-time Android permission setup:', error);
+      showToast('Unable to complete permission setup. Review app settings and try again.');
+    } finally {
+      setIsRequestingSetupPermissions(false);
+    }
+  }, [refreshBackgroundSetupStatus, showToast]);
+
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -246,11 +333,7 @@ const AppContent: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (
-      selectedRole !== 'child' ||
-      Capacitor.getPlatform() !== 'android' ||
-      !Capacitor.isPluginAvailable('NativeScreenCapture')
-    ) {
+    if (!isAndroidChildApp) {
       setBackgroundSetupStatus(null);
       return;
     }
@@ -258,11 +341,10 @@ const AppContent: React.FC = () => {
     let active = true;
     const refreshStatus = async () => {
       try {
-        const status = await NativeScreenCapture.getBackgroundSetupStatus();
+        const status = await refreshBackgroundSetupStatus();
         if (active) setBackgroundSetupStatus(status);
       } catch (error) {
         console.error('[KidGuard] Failed to read Android setup status:', error);
-        if (active) showToast('Unable to check Android setup status.');
       }
     };
     const handleVisibilityChange = () => {
@@ -275,7 +357,64 @@ const AppContent: React.FC = () => {
       active = false;
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [selectedRole, showToast]);
+  }, [isAndroidChildApp, refreshBackgroundSetupStatus]);
+
+  useEffect(() => {
+    if (!isAndroidChildApp) {
+      setHeartbeatServiceActive(false);
+      setProtectionControlState(null);
+      return;
+    }
+
+    let active = true;
+    const refreshHeartbeatStatus = async () => {
+      try {
+        const status = await NativeScreenCapture.getHeartbeatServiceStatus();
+        if (active) setHeartbeatServiceActive(status.active);
+      } catch (error) {
+        console.error('[KidGuard] Failed to read heartbeat foreground status:', error);
+        if (active) setHeartbeatServiceActive(false);
+      }
+    };
+    const timer = window.setInterval(() => void refreshHeartbeatStatus(), 5000);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refreshHeartbeatStatus();
+    };
+
+    void refreshHeartbeatStatus();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isAndroidChildApp]);
+
+  useEffect(() => {
+    if (!isAndroidChildApp) return;
+
+    let active = true;
+    const refreshControlState = async () => {
+      try {
+        const state = await refreshProtectionControlState();
+        if (active) setProtectionControlState(state);
+      } catch (error) {
+        console.error('[KidGuard] Failed to read protection control state:', error);
+      }
+    };
+    const timer = window.setInterval(() => void refreshControlState(), 5000);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refreshControlState();
+    };
+
+    void refreshControlState();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isAndroidChildApp, refreshProtectionControlState]);
 
   // ----------------------------------------------------
   // Parent Console State
@@ -2406,6 +2545,103 @@ const AppContent: React.FC = () => {
     );
   }
 
+  const setupPermissionRows = [
+    { label: 'Camera', granted: backgroundSetupStatus?.cameraGranted },
+    { label: 'Microphone', granted: backgroundSetupStatus?.microphoneGranted },
+    { label: 'Precise location', granted: backgroundSetupStatus?.locationGranted },
+    { label: 'Notifications', granted: backgroundSetupStatus?.notificationsGranted },
+  ];
+  const needsAndroidPermissionSetup = isAndroidChildApp && (
+    !backgroundSetupStatus ||
+    !backgroundSetupStatus.cameraGranted ||
+    !backgroundSetupStatus.microphoneGranted ||
+    !backgroundSetupStatus.locationGranted ||
+    !backgroundSetupStatus.notificationsGranted
+  );
+
+  if (needsAndroidPermissionSetup) {
+    return (
+      <div className="min-h-screen bg-[#F4F6F4] text-[#1D302B] flex items-center justify-center p-4">
+        <section className="w-full max-w-lg bg-white rounded-3xl border border-[#E4E9E5] shadow-xl p-6 sm:p-8">
+          <div className="flex items-start justify-between gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-[#0A9B70] flex items-center justify-center shrink-0">
+              <Shield className="w-6 h-6" />
+            </div>
+            <button
+              onClick={handleSwitchRole}
+              className="text-xs font-bold text-[#0A9B70] hover:text-[#087957]"
+            >
+              Switch to Parent Console
+            </button>
+          </div>
+          <h1 className="text-2xl font-black tracking-tight mt-5">Complete device setup</h1>
+          <p className="text-sm text-[#71807B] mt-2 leading-relaxed">
+            Grant the Android permissions used by the child protection features. Android will show its
+            own consent prompt for each permission; already-granted permissions are not requested again.
+          </p>
+
+          <div className="mt-6 space-y-2">
+            {setupPermissionRows.map(({ label, granted }) => (
+              <div
+                key={label}
+                className="flex items-center justify-between gap-3 bg-[#F8FAF9] px-4 py-3 rounded-xl border border-[#E8ECE9]"
+              >
+                <span className="text-sm font-semibold text-[#52615B]">{label}</span>
+                <span className={`inline-flex items-center gap-1.5 text-xs font-bold ${granted ? 'text-[#0A9B70]' : 'text-amber-700'}`}>
+                  {granted ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
+                  {granted === undefined ? 'Checking' : granted ? 'Allowed' : 'Needs permission'}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-6 flex flex-col gap-2">
+            <button
+              onClick={() => void requestSetupPermissions()}
+              disabled={isRequestingSetupPermissions || !backgroundSetupStatus}
+              className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-[#0A9B70] text-white text-sm font-bold hover:bg-[#087957] disabled:opacity-60 disabled:cursor-wait transition-colors"
+            >
+              {isRequestingSetupPermissions && <Loader2 className="w-4 h-4 animate-spin" />}
+              {isRequestingSetupPermissions ? 'Requesting missing permissions…' : 'Grant missing permissions'}
+            </button>
+            <button
+              onClick={async () => {
+                try {
+                  await NativeScreenCapture.openAppSettings();
+                } catch (error) {
+                  console.error('[KidGuard] Failed to open app settings from permission setup:', error);
+                  showToast('Unable to open app settings.');
+                }
+              }}
+              className="w-full py-3 rounded-xl bg-white text-[#1D302B] text-sm font-bold border border-[#D7DFDA] hover:bg-[#F8FAF9] transition-colors"
+            >
+              Review permissions in Android settings
+            </button>
+            {!backgroundSetupStatus && (
+              <button
+                onClick={() => {
+                  void refreshBackgroundSetupStatus()
+                    .then(setBackgroundSetupStatus)
+                    .catch((error: unknown) => {
+                      console.error('[KidGuard] Failed to refresh Android setup status:', error);
+                      showToast('Unable to check Android permissions.');
+                    });
+                }}
+                className="w-full py-2 text-xs font-bold text-[#0A9B70] hover:text-[#087957]"
+              >
+                Retry permission check
+              </button>
+            )}
+          </div>
+          <p className="mt-4 text-[11px] leading-relaxed text-[#71807B]">
+            You can change these permissions later in Android settings. If a permission was denied, this screen
+            stays available so setup can be completed without prompting for permissions you already granted.
+          </p>
+        </section>
+      </div>
+    );
+  }
+
   if (selectedRole === 'child') {
     return (
       <div className="min-h-screen bg-[#F4F6F4] text-[#1D302B] flex flex-col items-center">
@@ -2445,14 +2681,18 @@ const AppContent: React.FC = () => {
               <div>
                 <h1 className="text-sm font-bold text-[#1D302B] leading-none">KidGuard Protection</h1>
                 <span className="text-[10px] text-[#71807B] leading-tight block mt-0.5">
-                  Continuous Foreground Service Active
+                  Android heartbeat foreground service
                 </span>
               </div>
             </div>
 
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[11px] font-bold text-[#065F46]">
-              <span className="w-2 h-2 rounded-full bg-[#10B981] animate-pulse" />
-              Live Synced • {batteryLevel}%{isCharging ? ' ⚡' : ''}
+            <div className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-bold ${
+              heartbeatServiceActive
+                ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                : 'bg-amber-50 border-amber-200 text-amber-800'
+            }`}>
+              <Radio className={`w-3.5 h-3.5 ${heartbeatServiceActive ? 'animate-pulse' : ''}`} />
+              <span>{heartbeatServiceActive ? 'Heartbeat service active' : 'Heartbeat service waiting'}</span>
             </div>
           </div>
         </header>
@@ -2510,6 +2750,7 @@ const AppContent: React.FC = () => {
                     ['Battery optimization exemption', backgroundSetupStatus?.batteryOptimizationIgnored],
                     ['Camera permission', backgroundSetupStatus?.cameraGranted],
                     ['Microphone permission', backgroundSetupStatus?.microphoneGranted],
+                    ['Precise location permission', backgroundSetupStatus?.locationGranted],
                     ['Location allowed all the time', backgroundSetupStatus?.locationAlwaysGranted],
                     ['Notification permission', backgroundSetupStatus?.notificationsGranted],
                   ].map(([label, granted]) => (
@@ -2580,6 +2821,101 @@ const AppContent: React.FC = () => {
               </section>
             )}
 
+          {isAndroidChildApp && protectionControlState && (
+            <section className="bg-white rounded-3xl p-5 sm:p-6 border border-[#E4E9E5] shadow-xs">
+              <div className="flex items-start justify-between gap-3 mb-4">
+                <div>
+                  <h3 className="text-sm font-black text-[#1D302B]">Protection service controls</h3>
+                  <p className="text-xs text-[#71807B] mt-1">
+                    Enabled services require the app to be visible when started.
+                  </p>
+                </div>
+                <span
+                  className="shrink-0 rounded-full px-3 py-1 text-[10px] font-extrabold uppercase text-white"
+                  style={{ backgroundColor: protectionControlState.statusColor }}
+                >
+                  {protectionControlState.statusLabel}
+                </span>
+              </div>
+
+              <label className="flex items-center justify-between gap-4 p-3 rounded-xl bg-[#F8FAF9] border border-[#E8ECE9]">
+                <span>
+                  <span className="block text-sm font-bold text-[#1D302B]">Master protection</span>
+                  <span className="block text-[11px] text-[#71807B] mt-0.5">
+                    Turn off to stop all services and reject new remote starts.
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={protectionControlState.masterOn}
+                  onChange={(event) => void setProtectionMaster(event.target.checked)}
+                  className="w-5 h-5 accent-[#0A9B70] shrink-0"
+                  aria-label="Master protection"
+                />
+              </label>
+
+              <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {([
+                  {
+                    key: 'heartbeatOn',
+                    label: 'Heartbeat sync',
+                    description: 'Foreground device sync and command wake.',
+                  },
+                  {
+                    key: 'cameraOn',
+                    label: 'Camera',
+                    description: 'Allows approved camera requests while KidGuard is open.',
+                  },
+                  {
+                    key: 'microphoneOn',
+                    label: 'Microphone',
+                    description: 'Allows approved microphone requests while KidGuard is open.',
+                  },
+                  {
+                    key: 'mirrorOn',
+                    label: 'Screen sharing',
+                    description: 'Android asks for screen-capture consent each session.',
+                  },
+                  {
+                    key: 'locationOn',
+                    label: 'Location sync',
+                    description: 'Allows location sync when requested.',
+                  },
+                ] as const).map(({ key, label, description }) => (
+                  <label
+                    key={key}
+                    className={`flex items-center justify-between gap-3 p-3 rounded-xl border ${
+                      protectionControlState.masterOn
+                        ? 'bg-white border-[#E8ECE9]'
+                        : 'bg-neutral-50 border-neutral-200 opacity-60'
+                    }`}
+                  >
+                    <span>
+                      <span className="block text-xs font-bold text-[#1D302B]">{label}</span>
+                      <span className="block text-[10px] text-[#71807B] mt-0.5">{description}</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={protectionControlState[key]}
+                      disabled={!protectionControlState.masterOn}
+                      onChange={(event) => void applyProtectionSubSwitches(
+                        protectionControlState,
+                        { [key]: event.target.checked }
+                      )}
+                      className="w-4 h-4 accent-[#0A9B70] shrink-0"
+                      aria-label={label}
+                    />
+                  </label>
+                ))}
+              </div>
+              {protectionControlState.lastError && (
+                <p className="mt-3 text-xs font-semibold text-amber-800" role="status">
+                  {protectionControlState.lastError}
+                </p>
+              )}
+            </section>
+          )}
+
           <div className="bg-white rounded-3xl p-6 sm:p-8 border border-[#E4E9E5] shadow-xl text-center space-y-5">
             <div className="w-20 h-20 rounded-full bg-emerald-50 text-[#0A9B70] flex items-center justify-center mx-auto border-4 border-emerald-100/50">
               <Shield className="w-10 h-10" />
@@ -2595,18 +2931,32 @@ const AppContent: React.FC = () => {
             <div className="pt-3 border-t border-[#F1F5F2] flex flex-col gap-2.5">
               <div className="flex items-center justify-between text-xs font-bold text-[#71807B] bg-[#F8FAF9] p-3 rounded-2xl border border-[#E8ECE9]">
                 <div className="flex items-center gap-2">
-                  <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  <div className={`w-2 h-2 rounded-full ${
+                    heartbeatServiceActive ? 'bg-emerald-500 animate-pulse' : 'bg-neutral-400'
+                  }`} />
                   <span>Background Monitoring</span>
                 </div>
-                <span className="text-[#0A9B70]">ACTIVE</span>
+                <span className={heartbeatServiceActive ? 'text-[#0A9B70]' : 'text-neutral-500'}>
+                  {heartbeatServiceActive ? 'ACTIVE' : 'WAITING'}
+                </span>
               </div>
 
               <div className="flex items-center justify-between text-xs font-bold text-[#71807B] bg-[#F8FAF9] p-3 rounded-2xl border border-[#E8ECE9]">
                 <div className="flex items-center gap-2">
-                  <div className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
+                  <div className={`w-2 h-2 rounded-full ${
+                    protectionControlState?.masterOn && protectionControlState.locationOn
+                      ? 'bg-blue-500 animate-pulse'
+                      : 'bg-neutral-400'
+                  }`} />
                   <span>Safe GPS Tracking</span>
                 </div>
-                <span className="text-blue-600">ACTIVE</span>
+                <span className={
+                  protectionControlState?.masterOn && protectionControlState.locationOn
+                    ? 'text-blue-600'
+                    : 'text-neutral-500'
+                }>
+                  {protectionControlState?.masterOn && protectionControlState.locationOn ? 'ENABLED' : 'OFF'}
+                </span>
               </div>
 
               {childStreamStatus.toLowerCase().includes('denied') && (

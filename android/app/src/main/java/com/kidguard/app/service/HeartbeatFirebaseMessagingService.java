@@ -9,6 +9,7 @@ import android.util.Log;
 
 import androidx.core.content.ContextCompat;
 
+import com.kidguard.app.control.KidGuardController;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 
@@ -48,6 +49,8 @@ public class HeartbeatFirebaseMessagingService extends FirebaseMessagingService 
                 !deviceId.trim().equalsIgnoreCase(HeartbeatRecoveryManager.getDeviceId(this)) ||
                 commandId == null || commandId.trim().isEmpty() ||
                 command == null || command.trim().isEmpty() ||
+                !KidGuardController.isMasterEnabled(this) ||
+                !KidGuardController.isHeartbeatEnabled(this) ||
                 !HeartbeatRecoveryManager.isRecoveryEnabled(this) ||
                 !HeartbeatRecoveryManager.hasValidRecoverySession(this)) {
             Log.w(TAG, "Ignoring a heartbeat wake message without a matching paired session.");

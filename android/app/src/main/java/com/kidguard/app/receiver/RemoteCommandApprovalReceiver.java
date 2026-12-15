@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.util.Log;
 
 import com.kidguard.app.MainActivity;
+import com.kidguard.app.control.KidGuardController;
 import com.kidguard.app.service.HeartbeatRecoveryManager;
 import com.kidguard.app.service.HeartbeatWorkScheduler;
 import com.kidguard.app.service.RemoteCommandApprovalNotification;
@@ -24,6 +25,11 @@ public class RemoteCommandApprovalReceiver extends BroadcastReceiver {
                 !deviceId.equals(HeartbeatRecoveryManager.getDeviceId(context)) ||
                 commandId == null || commandId.trim().isEmpty()) {
             Log.w(TAG, "Ignoring an approval action that does not match the paired device.");
+            return;
+        }
+        if (!KidGuardController.isMasterEnabled(context) ||
+                !KidGuardController.isHeartbeatEnabled(context)) {
+            Log.i(TAG, "Ignoring an approval action because heartbeat controls are disabled.");
             return;
         }
 

@@ -10,6 +10,8 @@ import android.util.Log;
 import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 
+import com.kidguard.app.control.KidGuardController;
+
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -180,6 +182,21 @@ public final class HeartbeatRecoveryManager {
             String cmd,
             JSONObject control
     ) {
+        if (isCameraStartCommand(cmd) && !KidGuardController.isCameraEnabled(context)) {
+            return "Camera control is disabled on the child device.";
+        }
+        if (isAudioStartCommand(cmd) && !KidGuardController.isMicEnabled(context)) {
+            return "Microphone control is disabled on the child device.";
+        }
+        if (isLocationStartCommand(cmd) && !KidGuardController.isLocationEnabled(context)) {
+            return "Location sync is disabled on the child device.";
+        }
+        if ((isCameraStartCommand(cmd) ||
+                isAudioStartCommand(cmd) ||
+                isLocationStartCommand(cmd)) &&
+                !KidGuardController.hasAllRequiredPermissions(context)) {
+            return "Complete the required permission setup on the child device first.";
+        }
         String facing = control.optString("facing", control.optString("cameraFacing", "environment"));
         String iceServers = control.optString("iceServers", getIceServers(context));
         if (!iceServers.trim().isEmpty()) saveIceServers(context, iceServers.trim());
@@ -334,6 +351,35 @@ public final class HeartbeatRecoveryManager {
                 break;
         }
         return dispatchError;
+    }
+
+    private static boolean isCameraStartCommand(String command) {
+        return "START_CAMERA".equals(command) ||
+                "START_STREAM".equals(command) ||
+                "STARTCAMERA".equals(command) ||
+                "STARTSTREAM".equals(command) ||
+                "CAMERA_ON".equals(command) ||
+                "OPEN_CAMERA".equals(command) ||
+                "SWITCHCAMERA".equals(command) ||
+                "SWITCH_CAMERA".equals(command);
+    }
+
+    private static boolean isAudioStartCommand(String command) {
+        return "START_AUDIO".equals(command) ||
+                "STARTAUDIO".equals(command) ||
+                "START_AUDIO_STREAM".equals(command) ||
+                "STARTAUDIOSTREAM".equals(command) ||
+                "START_MIC".equals(command) ||
+                "AUDIO_ON".equals(command) ||
+                "MIC_ON".equals(command);
+    }
+
+    private static boolean isLocationStartCommand(String command) {
+        return "GET_LOCATION".equals(command) ||
+                "SYNC_LOCATION".equals(command) ||
+                "SYNCLOCATION".equals(command) ||
+                "START_LOCATION".equals(command) ||
+                "STARTLOCATION".equals(command);
     }
 
     private static String sendServiceIntent(

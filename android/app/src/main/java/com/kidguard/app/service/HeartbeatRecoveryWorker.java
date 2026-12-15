@@ -6,6 +6,8 @@ import android.util.Log;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
+import com.kidguard.app.control.KidGuardController;
+
 public class HeartbeatRecoveryWorker extends Worker {
     private static final String TAG = "HeartbeatRecoveryWorker";
     public static final String KEY_COMMAND_ID = "commandId";
@@ -18,6 +20,8 @@ public class HeartbeatRecoveryWorker extends Worker {
     public Result doWork() {
         Context context = getApplicationContext();
         if (isStopped() ||
+                !KidGuardController.isMasterEnabled(context) ||
+                !KidGuardController.isHeartbeatEnabled(context) ||
                 !HeartbeatRecoveryManager.isRecoveryEnabled(context) ||
                 HeartbeatRecoveryManager.isRecoveryPaused(context)) {
             return Result.success();
@@ -33,6 +37,8 @@ public class HeartbeatRecoveryWorker extends Worker {
         }
         boolean foregroundServiceStartFailed = false;
         if (!isStopped() &&
+                KidGuardController.isMasterEnabled(context) &&
+                KidGuardController.isHeartbeatEnabled(context) &&
                 HeartbeatRecoveryManager.isRecoveryEnabled(context) &&
                 !HeartbeatRecoveryManager.isRecoveryPaused(context) &&
                 HeartbeatRecoveryManager.hasValidRecoverySession(context)) {
@@ -57,10 +63,21 @@ public class HeartbeatRecoveryWorker extends Worker {
         if (commandId != null && !commandId.trim().isEmpty()) {
             return Result.success();
         }
-        if (!CameraForegroundService.restartSavedStream(context, "camera") ||
-                !CameraForegroundService.restartSavedStream(context, "audio")) {
+        boolean cameraRestored = KidGuardController.isCameraEnabled(context)
+                ? CameraForegroundService.restartSavedStream(context, "camera")
+                : stopSavedStream(context, "camera");
+        boolean audioRestored = KidGuardController.isMicEnabled(context)
+                ? CameraForegroundService.restartSavedStream(context, "audio")
+                : stopSavedStream(context, "audio");
+        if (!cameraRestored || !audioRestored) {
             return Result.retry();
         }
         return Result.success();
+    }
+
+    private boolean stopSavedStream(Context context, String mode) {
+        boolean stopped = CameraForegroundService.stopExistingStream(context, mode);
+        CameraForegroundService.clearSavedStreamConfiguration(context, mode);
+        return stopped;
     }
 }
