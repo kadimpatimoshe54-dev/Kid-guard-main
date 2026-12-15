@@ -456,19 +456,12 @@ export const pairChildDevice = async (parentUid: string, code: string, customMod
     },
     ts: mergedDeviceRecord.ts ?? now,
   };
-  await update(ref(db), sanitizeForRTDB({
-    [`parents/${parentUid}/children/${deviceId}`]: deviceRecord,
-    [`devices/${deviceId}`]: deviceRecord,
-    [`devices/${c}`]: deviceRecord,
-    [`devices/${c}/childId`]: childId,
-    [`devices/${c}/deviceId`]: deviceId,
-    [`devices/${c}/parentUid`]: parentUid,
-    [`devices/${c}/pairingCode`]: c,
-    [`devices/${c}/deviceModelName`]: deviceModelName,
-    [`devices/${c}/status`]: "paired",
-    [`devices/${c}/isPaired`]: true,
-    [`devices/${c}/childUid`]: deviceRecord.childUid,
-  }));
+  const sanitizedDeviceRecord = sanitizeForRTDB(deviceRecord);
+  await update(ref(db), {
+    [`parents/${parentUid}/children/${deviceId}`]: sanitizedDeviceRecord,
+    [`devices/${deviceId}`]: sanitizedDeviceRecord,
+  });
+  await set(ref(db, `devices/${c}`), sanitizedDeviceRecord);
   return deviceRecord as any;
 };
 
