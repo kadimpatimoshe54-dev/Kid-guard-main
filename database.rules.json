@@ -46,7 +46,7 @@
       "$uid": {
         "$logId": {
           ".write": "auth != null && auth.uid == $uid && !data.exists()",
-          ".validate": "newData.hasChildren(['message', 'stack', 'time']) && newData.numChildren() == 3 && newData.child('message').isString() && newData.child('message').val().length <= 2000 && newData.child('stack').isString() && newData.child('stack').val().length <= 20000 && newData.child('time').isNumber()"
+          ".validate": "newData.hasChildren(['message', 'stack', 'time']) && newData.child('message').isString() && newData.child('message').val().length <= 2000 && newData.child('stack').isString() && newData.child('stack').val().length <= 20000 && newData.child('time').isNumber()"
         }
       }
     }

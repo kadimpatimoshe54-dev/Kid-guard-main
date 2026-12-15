@@ -91,22 +91,82 @@ export const signUpWithEmail = async (email: string, pass: string) => {
 export const signOut = () => fbSignOut(auth);
 
 // ---------------- PAIRING & HEARTBEAT ----------------
-export const claimCode = async (code: string, parentUid: string) => {
+type PendingBinding = {
+  [key: string]: unknown;
+  deviceId: string;
+  childId: string;
+  childUid: string;
+  pairingCode: string;
+  status: string;
+};
+
+const isPendingBinding = (value: unknown): value is PendingBinding => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const childUid = record.childUid;
+  return (
+    typeof childUid === "string" &&
+    childUid.length > 0 &&
+    childUid.trim() === childUid &&
+    record.deviceId === `DEV_${childUid.toUpperCase()}` &&
+    record.childId === record.deviceId &&
+    typeof record.pairingCode === "string" &&
+    typeof record.status === "string"
+  );
+};
+
+export const claimCode = async (
+  code: string,
+  parentUid: string
+): Promise<(PendingBinding & { code: string }) | null> => {
   const c = norm(code);
   const uid = (parentUid || "").trim();
   if (!c || !uid) return null;
+  if (!/^FG-[A-Z0-9]{6}$/.test(c)) {
+    throw new Error("Please enter a valid binding code (e.g. FG-ABCDEF).");
+  }
+
   const user = await ensureAuthenticatedUser();
   if (uid !== user.uid) throw new Error("Pairing UID must match the authenticated user.");
-  const binding = await runTransaction(ref(db, `pending_binds/${c}`), (pending) => {
-    if (!pending || pending.pairingCode !== c) return;
-    if (pending.status === "pending_bind" && !pending.parentUid) {
-      return { ...pending, parentUid: user.uid, status: "paired", pairedAt: Date.now() };
-    }
-    if (pending.status === "paired" && pending.parentUid === user.uid) return pending;
-    return;
-  }, { applyLocally: false });
+
+  const pendingRef = ref(db, `pending_binds/${c}`);
+  const initial = (await get(pendingRef)).val();
+  if (
+    !isPendingBinding(initial) ||
+    initial.pairingCode !== c
+  ) {
+    throw new Error("This pairing code is invalid, expired, or already claimed by another parent.");
+  }
+  if (initial.status === "paired" && initial.parentUid === uid) {
+    return { ...initial, code: c };
+  }
+  if (initial.status !== "pending_bind" || initial.parentUid != null) {
+    throw new Error("This pairing code is invalid, expired, or already claimed by another parent.");
+  }
+
+  const pairedAt = Date.now();
+  const binding = await runTransaction(
+    pendingRef,
+    (pending) => {
+      if (
+        !isPendingBinding(pending) ||
+        pending.pairingCode !== c ||
+        pending.status !== "pending_bind" ||
+        pending.parentUid != null
+      ) {
+        return;
+      }
+      return { ...pending, parentUid: uid, status: "paired", pairedAt };
+    },
+    { applyLocally: false }
+  );
   const claimed = binding.snapshot.val();
-  if (!binding.committed || claimed?.parentUid !== user.uid) {
+  if (
+    !isPendingBinding(claimed) ||
+    claimed.pairingCode !== c ||
+    claimed.status !== "paired" ||
+    claimed.parentUid !== uid
+  ) {
     throw new Error("This pairing code is invalid, expired, or already claimed by another parent.");
   }
   return { ...claimed, code: c };

@@ -416,7 +416,8 @@ export const pairChildDevice = async (parentUid: string, code: string, customMod
   if (parentUid !== user.uid) throw new Error("Parent UID must match the authenticated user.");
   const c = norm(code);
   if (!c) throw new Error("Invalid pairing code");
-  const existing = (await claimCode(c, parentUid)) || {};
+  const existing = await claimCode(c, parentUid);
+  if (!existing) throw new Error("Invalid pairing code");
   const deviceIdValue = existing.deviceId;
   if (typeof deviceIdValue !== "string" || !deviceIdValue.trim()) {
     throw new Error("This pairing code is not linked to a child device ID. Reopen the child app and refresh its pairing code.");
@@ -427,7 +428,9 @@ export const pairChildDevice = async (parentUid: string, code: string, customMod
     throw new Error("The pairing record does not contain a valid stable child device identity.");
   }
   const childId = deviceId;
-  const deviceModelName = customModelName?.trim() || existing.deviceModelName || `Device ${c}`;
+  const storedModelName =
+    typeof existing.deviceModelName === "string" ? existing.deviceModelName : "";
+  const deviceModelName = customModelName?.trim() || storedModelName || `Device ${c}`;
   const now = Date.now();
   const deviceRecord = sanitizeForRTDB({
     childId,
@@ -459,11 +462,15 @@ export const pairChildDevice = async (parentUid: string, code: string, customMod
     [`devices/${deviceId}/lastSeen`]: now,
     [`devices/${deviceId}/presence`]: deviceRecord.presence,
     [`devices/${deviceId}/ts`]: now,
-    [`pending_binds/${c}`]: null,
-    [`pairings/${c}`]: null,
-    [`devices/${c}`]: null,
-    [`user_pairing_codes/${childUid}`]: null,
   });
+
+  // Keep the claimed pending record until all other code aliases are removed;
+  // its parentUid is used by the RTDB rules to authorize those deletions.
+  await remove(ref(db, `pairings/${c}`));
+  await remove(ref(db, `devices/${c}`));
+  await remove(ref(db, `user_pairing_codes/${childUid}`));
+  await remove(ref(db, `pending_binds/${c}`));
+
   return { ...deviceRecord, pairingCode: deviceId } as any;
 };
 

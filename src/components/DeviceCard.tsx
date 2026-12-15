@@ -28,6 +28,8 @@ export const DeviceCard: React.FC<DeviceCardProps> = ({
   isSelected = false,
   onToggleSelection,
 }) => {
+  const stableDeviceId = device.deviceId || device.childId;
+
   // 1. మోడల్ నేమ్ కరెక్ట్గా పట్టుకోవడానికి అన్ని వేరియేషన్స్ చెక్ చేయడం
   const rawModelName = 
     device.deviceModelName || 
@@ -37,7 +39,7 @@ export const DeviceCard: React.FC<DeviceCardProps> = ({
     (device as any).name;
 
   const modelName = (!rawModelName || rawModelName === 'Android' || rawModelName.startsWith('Android 1'))
-    ? `Device ${(device.deviceId || device.childId)?.slice(0, 8) || 'Unknown'}`
+    ? `Device ${stableDeviceId?.slice(0, 8) || 'Unknown'}`
     : rawModelName;
 
   const isOnline = device.isOnline ?? (device as any).online ?? false;
@@ -160,15 +162,15 @@ export const DeviceCard: React.FC<DeviceCardProps> = ({
         <div className="grid grid-cols-2 gap-2.5 py-3 border-y border-neutral-100 text-xs mb-3">
           <div>
             <span className="block text-[10px] font-bold text-[#71807b] uppercase">DEVICE ID</span>
-            <span className="font-mono text-[11px] text-neutral-700 truncate block" title={device.deviceId || device.childId}>
-              {device.deviceId ? device.deviceId.slice(0, 14) + '...' : device.childId}
+            <span className="font-mono text-[11px] text-neutral-700 break-all block" title={stableDeviceId}>
+              {stableDeviceId}
             </span>
           </div>
 
           <div>
             <span className="block text-[10px] font-bold text-[#71807b] uppercase">LIVE DATABASE PATH</span>
             <span className="font-mono text-[11px] text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/50 inline-block">
-              /devices/{device.deviceId || device.childId}
+              /devices/{stableDeviceId}
             </span>
           </div>
 

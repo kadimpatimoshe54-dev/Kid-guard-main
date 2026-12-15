@@ -504,7 +504,7 @@ const AppContent: React.FC = () => {
     return liveDevices.filter(
       (d) =>
         (d.deviceModelName || '').toLowerCase().includes(q) ||
-        (d.pairingCode || '').toLowerCase().includes(q) ||
+        (d.deviceId || '').toLowerCase().includes(q) ||
         (d.childId || '').toLowerCase().includes(q)
     );
   }, [liveDevices, searchQuery]);
@@ -3354,7 +3354,7 @@ const AppContent: React.FC = () => {
                         type="text"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Search model or pairing code..."
+                        placeholder="Search model or device ID..."
                         className="w-full h-8 pl-8 pr-3 text-xs bg-[#F9FAF9] border border-[#E4E9E5] rounded-lg focus:border-[#0A9B70] outline-none"
                       />
                     </div>
