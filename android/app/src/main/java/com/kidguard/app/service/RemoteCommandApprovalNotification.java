@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat;
 
 import com.kidguard.app.MainActivity;
 import com.kidguard.app.R;
+import com.kidguard.app.control.KidGuardController;
 import com.kidguard.app.receiver.RemoteCommandApprovalReceiver;
 
 public final class RemoteCommandApprovalNotification {
