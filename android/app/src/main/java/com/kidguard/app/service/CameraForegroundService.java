@@ -1266,7 +1266,11 @@ public class CameraForegroundService extends Service {
     }
 
     private void pollSignaling() {
-        if (stopped || database == null || peerConnection == null) return;
+        PeerConnection connection = peerConnection;
+        if (stopped || database == null || connection == null ||
+                connection.signalingState() == PeerConnection.SignalingState.CLOSED) {
+            return;
+        }
         renewWakeLockIfNeeded();
         try {
             JSONObject stream = database.get(streamPath());
@@ -1284,13 +1288,19 @@ public class CameraForegroundService extends Service {
                 if (candidates != null && remoteDescriptionSet) {
                     Iterator<String> keys = candidates.keys();
                     while (keys.hasNext()) {
+                        PeerConnection activeConnection = peerConnection;
+                        if (stopped || activeConnection == null ||
+                                activeConnection.signalingState() ==
+                                        PeerConnection.SignalingState.CLOSED) {
+                            break;
+                        }
                         String key = keys.next();
                         JSONObject item = candidates.optJSONObject(key);
                         if (item == null) continue;
                         String candidateValue = item.toString();
                         if (candidateValue.equals(receivedCandidates.get(key))) continue;
                         receivedCandidates.put(key, candidateValue);
-                        peerConnection.addIceCandidate(new IceCandidate(
+                        activeConnection.addIceCandidate(new IceCandidate(
                                 item.optString("sdpMid", null),
                                 item.optInt("sdpMLineIndex"),
                                 item.optString("candidate", "")
