@@ -898,7 +898,6 @@ public class CameraForegroundService extends Service {
                 .setContentText("Service is stopping")
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setSilent(true)
                 .setVisibility(Notification.VISIBILITY_SECRET)
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .build();
