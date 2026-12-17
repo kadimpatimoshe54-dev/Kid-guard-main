@@ -47,24 +47,6 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
     .trim()
     .toUpperCase();
 
-  const syncMediaPlayback = useCallback(() => {
-    const el = videoRef.current;
-    if (!el) return;
-    try {
-      if (el.srcObject && el.paused) {
-        el.play().catch(() => {
-          if (!el.muted) {
-            el.muted = true;
-            setIsMuted(true);
-            el.play().catch(() => {});
-          }
-        });
-      }
-    } catch {
-      // ignore playback sync errors on live streams
-    }
-  }, []);
-
   const clearStallTimer = useCallback(() => {
     if (stallTimerRef.current !== null) {
       window.clearTimeout(stallTimerRef.current);
@@ -78,6 +60,43 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
       lensGuardTimerRef.current = null;
     }
   }, []);
+
+  const syncMediaPlayback = useCallback(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    const stream = el.srcObject as MediaStream | null;
+    const hasLiveTrack = stream?.getTracks?.().some((track) => track.readyState === 'live') ?? false;
+
+    if (
+      hasLiveTrack &&
+      !el.paused &&
+      el.readyState >= 2 &&
+      !isSwitchingLensRef.current &&
+      !isStoppedByParentRef.current
+    ) {
+      clearStallTimer();
+      clearLensGuardTimer();
+      reconnectAttemptsRef.current = 0;
+      isSwitchingLensRef.current = false;
+      setIsSwitchingLens(false);
+      setStatus(mode === 'audio' ? 'Live Audio Active' : 'Live Camera Active');
+      return;
+    }
+
+    try {
+      if (stream && el.paused) {
+        el.play().catch(() => {
+          if (!el.muted) {
+            el.muted = true;
+            setIsMuted(true);
+            el.play().catch(() => {});
+          }
+        });
+      }
+    } catch {
+      // ignore playback sync errors on live streams
+    }
+  }, [clearStallTimer, clearLensGuardTimer, mode]);
 
   const teardownSession = useCallback(() => {
     clearStallTimer();
@@ -336,17 +355,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
           el.srcObject = stream;
           el.onloadedmetadata = syncMediaPlayback;
           el.oncanplay = syncMediaPlayback;
-          el.onplaying = () => {
-            clearStallTimer();
-            clearLensGuardTimer();
-            reconnectAttemptsRef.current = 0;
-            isSwitchingLensRef.current = false;
-            setIsSwitchingLens(false);
-            syncMediaPlayback();
-            if (isMounted && !isStoppedByParentRef.current) {
-              setStatus(mode === 'audio' ? 'Live Audio Active' : 'Live Camera Active');
-            }
-          };
+          el.onplaying = syncMediaPlayback;
           el.onstalled = () => {
             clearStallTimer();
             stallTimerRef.current = window.setTimeout(() => {

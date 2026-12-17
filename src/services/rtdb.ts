@@ -384,13 +384,16 @@ const isWakeCommand = (command: string) =>
   wakeCommandNames.has(command.trim().toLowerCase().replace(/[\s_-]/g, ""));
 
 const wakeChildDevice = async (deviceId: string, command: string, commandId: string) => {
-  const endpointUrl = import.meta.env.VITE_WAKE_API_URL?.trim().replace(/\/+$/, "");
-  if (!endpointUrl) {
+  const rawUrl = import.meta.env.VITE_WAKE_API_URL?.trim();
+  if (!rawUrl) {
     throw new Error("VITE_WAKE_API_URL must be configured to wake child devices.");
   }
+  const baseUrl = rawUrl.replace(/\/+$/, "").replace(/\/wake$/i, "");
+  const wakeUrl = `${baseUrl}/wake`;
+
   const user = await ensureAuthenticatedUser();
   const idToken = await user.getIdToken();
-  const response = await fetch(`${endpointUrl}/wake`, {
+  const response = await fetch(wakeUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
