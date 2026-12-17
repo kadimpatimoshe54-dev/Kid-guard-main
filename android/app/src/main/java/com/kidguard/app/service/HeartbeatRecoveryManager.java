@@ -411,12 +411,6 @@ public final class HeartbeatRecoveryManager {
                 CameraForegroundService.maintainActiveStream(mode, code, facing)) {
             return null;
         }
-        if (mediaStreamStart &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-                !CameraForegroundService.isAppVisible()) {
-            CameraForegroundService.queuePendingStart(context, mode, code, facing, iceServers);
-            return "Open KidGuard on the child device to start camera or microphone streaming.";
-        }
         if (CameraForegroundService.ACTION_START.equals(action)) {
             if ("audio".equals(mode) &&
                     ContextCompat.checkSelfPermission(

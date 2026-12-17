@@ -86,7 +86,7 @@ public class NativeScreenCapturePlugin extends Plugin {
                         if (cameraFacing != null) event.put("cameraFacing", cameraFacing);
                         String mode = intent.getStringExtra(CameraForegroundService.EXTRA_MODE);
                         if (mode != null) event.put("mode", mode);
-                        notifyListeners("cameraStatus", event);
+                        notifyListeners("audio".equals(mode) ? "audioStatus" : "cameraStatus", event);
                         return;
                     }
                     if (MediaProjectionForegroundService.ACTION_FRAME.equals(intent.getAction())) {
@@ -266,7 +266,7 @@ public class NativeScreenCapturePlugin extends Plugin {
         KidGuardController controller = getKidGuardController(call);
         if (controller == null) return;
         try {
-            controller.setMasterOn(enabled, CameraForegroundService.isAppVisible());
+            controller.setMasterOn(enabled, CameraForegroundService.isScreenOn(getContext()));
             call.resolve(protectionControlState(controller));
         } catch (RuntimeException error) {
             call.reject("Unable to apply the master switch: " + error.getMessage(), error);
@@ -294,7 +294,7 @@ public class NativeScreenCapturePlugin extends Plugin {
                     microphone,
                     mirror,
                     location,
-                    CameraForegroundService.isAppVisible()
+                    CameraForegroundService.isScreenOn(getContext())
             );
             call.resolve(protectionControlState(controller));
         } catch (RuntimeException error) {
@@ -449,10 +449,6 @@ public class NativeScreenCapturePlugin extends Plugin {
             call.reject("Enable the " + mode + " switch on the child device before starting this stream.");
             return;
         }
-        if (!KidGuardController.hasAllRequiredPermissions(context)) {
-            call.reject("Complete the required permission setup before starting this stream.");
-            return;
-        }
         String deviceId = call.getString("deviceId").trim().toUpperCase(Locale.ROOT);
         if (CameraForegroundService.maintainActiveStream(
                 mode,
@@ -460,11 +456,6 @@ public class NativeScreenCapturePlugin extends Plugin {
                 call.getString("cameraFacing")
         )) {
             call.resolve();
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-                !CameraForegroundService.isAppVisible()) {
-            call.reject("Open KidGuard on the child device before starting camera or microphone streaming.");
             return;
         }
         if ("camera".equals(mode) &&
@@ -752,10 +743,6 @@ public class NativeScreenCapturePlugin extends Plugin {
         }
         if (!KidGuardController.isMirrorEnabled(context)) {
             call.reject("Enable the screen-mirroring switch on the child device before sharing.");
-            return;
-        }
-        if (!KidGuardController.hasAllRequiredPermissions(context)) {
-            call.reject("Complete the required permission setup before sharing the screen.");
             return;
         }
         if (projectionStartPending) {

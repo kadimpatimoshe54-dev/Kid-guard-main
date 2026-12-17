@@ -27,6 +27,9 @@ class ParentWebRtcService {
   final Set<String> _cameraChildCandidateKeys = {};
   final Set<String> _screenChildCandidateKeys = {};
   final Set<String> _audioChildCandidateKeys = {};
+  int _cameraCandidateSequence = 0;
+  int _audioCandidateSequence = 0;
+  static const int _candidateSlotCount = 32;
 
   bool _isCameraConnecting = false;
   bool _isCameraConnected = false;
@@ -99,6 +102,7 @@ class ParentWebRtcService {
 
       _cameraPeerConnection = await createPeerConnection(_rtcConfiguration);
       _cameraChildCandidateKeys.clear();
+      _cameraCandidateSequence = 0;
 
       // Handle incoming remote video track from child device
       _cameraPeerConnection!.onTrack = (RTCTrackEvent event) {
@@ -128,27 +132,24 @@ class ParentWebRtcService {
 
       // Listen for ICE candidates and write to RTDB
       _cameraPeerConnection!.onIceCandidate = (RTCIceCandidate candidate) async {
-        final now = DateTime.now().millisecondsSinceEpoch;
+        final slot = _cameraCandidateSequence++ % _candidateSlotCount;
         await _rtdbClient.updatePath(
-          'devices/$cleanDeviceId/stream/parentCandidates/$now',
+          'devices/$cleanDeviceId/stream/parentCandidates/candidate_$slot',
           {
             'candidate': candidate.candidate,
             'sdpMid': candidate.sdpMid,
             'sdpMLineIndex': candidate.sdpMLineIndex,
+            'stage': 0,
             'parentUid': parentUid,
             'deviceId': cleanDeviceId,
           },
         );
       };
 
-      // Add transceivers to receive video & audio
+      // The camera signaling path only negotiates video.
       try {
         await _cameraPeerConnection!.addTransceiver(
           kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
-          init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
-        );
-        await _cameraPeerConnection!.addTransceiver(
-          kind: RTCRtpMediaType.RTCRtpMediaTypeAudio,
           init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
         );
       } catch (_) {}
@@ -156,9 +157,7 @@ class ParentWebRtcService {
       // Create WebRTC Offer
       final offer = await _cameraPeerConnection!.createOffer({
         'offerToReceiveVideo': true,
-        'offerToReceiveAudio': true,
       });
-      await _cameraPeerConnection!.setLocalDescription(offer);
 
       // 0. Pre-emptively clear any stale signaling state to prevent "Signaling off-path" sync errors
       await _rtdbClient.updatePath('devices/$cleanDeviceId/stream', {
@@ -170,6 +169,7 @@ class ParentWebRtcService {
         'parentUid': parentUid,
         'deviceId': cleanDeviceId,
       });
+      await _cameraPeerConnection!.setLocalDescription(offer);
 
       // 1. Publish offer to RTDB at `/devices/{deviceId}/stream/offer`
       await _rtdbClient.updatePath(
@@ -178,6 +178,7 @@ class ParentWebRtcService {
           'offer': {
             'type': offer.type,
             'sdp': offer.sdp,
+            'stage': -1,
             'cameraFacing': _currentCameraFacing,
             'initiator': parentUid,
             'parentUid': parentUid,
@@ -612,6 +613,7 @@ class ParentWebRtcService {
 
       _audioPeerConnection = await createPeerConnection(_rtcConfiguration);
       _audioChildCandidateKeys.clear();
+      _audioCandidateSequence = 0;
       _audioPeerConnection!.onTrack = (_) {
         _isAudioConnected = true;
         _isAudioConnecting = false;
@@ -629,6 +631,20 @@ class ParentWebRtcService {
         }
         onStreamStateChanged?.call();
       };
+      _audioPeerConnection!.onIceCandidate = (RTCIceCandidate candidate) async {
+        final slot = _audioCandidateSequence++ % _candidateSlotCount;
+        await _rtdbClient.updatePath(
+          'devices/$cleanDeviceId/audio/parentCandidates/candidate_$slot',
+          {
+            'candidate': candidate.candidate,
+            'sdpMid': candidate.sdpMid,
+            'sdpMLineIndex': candidate.sdpMLineIndex,
+            'stage': 0,
+            'parentUid': parentUid,
+            'deviceId': cleanDeviceId,
+          },
+        );
+      };
 
       try {
         await _audioPeerConnection!.addTransceiver(
@@ -640,6 +656,18 @@ class ParentWebRtcService {
       final offer = await _audioPeerConnection!.createOffer({
         'offerToReceiveAudio': true,
       });
+      await _rtdbClient.updatePath(
+        'devices/$cleanDeviceId/audio',
+        {
+          'offer': null,
+          'answer': null,
+          'childCandidates': null,
+          'parentCandidates': null,
+          'status': 'initializing',
+          'parentUid': parentUid,
+          'deviceId': cleanDeviceId,
+        },
+      );
       await _audioPeerConnection!.setLocalDescription(offer);
 
       await _rtdbClient.updatePath(
@@ -648,6 +676,7 @@ class ParentWebRtcService {
           'offer': {
             'type': offer.type,
             'sdp': offer.sdp,
+            'stage': -1,
             'parentUid': parentUid,
             'deviceId': cleanDeviceId,
             'timestamp': DateTime.now().millisecondsSinceEpoch,

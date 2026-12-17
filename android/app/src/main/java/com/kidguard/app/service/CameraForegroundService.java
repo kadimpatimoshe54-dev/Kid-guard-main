@@ -6,8 +6,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.media.projection.MediaProjection;
@@ -26,6 +28,7 @@ import androidx.core.content.ContextCompat;
 
 import com.kidguard.app.MainActivity;
 import com.kidguard.app.R;
+import com.kidguard.app.control.KidGuardController;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -56,11 +59,10 @@ import java.security.Key;
 import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -100,6 +102,7 @@ public class CameraForegroundService extends Service {
     private static final int AUDIO_NOTIFICATION_ID = 4104;
     private static final int SCREEN_NOTIFICATION_ID = 4105;
     private static final long SIGNAL_POLL_MS = 1200L;
+    private static final int ICE_CANDIDATE_SLOT_COUNT = 32;
     private static final long WAKE_LOCK_TIMEOUT_MS = 60 * 60 * 1000L;
     private static final long WAKE_LOCK_RENEW_WINDOW_MS = 10 * 60 * 1000L;
     private static final String RESTART_PREFS = "native_camera_service";
@@ -116,7 +119,9 @@ public class CameraForegroundService extends Service {
     private static volatile boolean pendingAudioRecovery;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final Set<String> receivedCandidates = new HashSet<>();
+    private BroadcastReceiver screenStateReceiver;
+    private boolean screenStateReceiverRegistered;
+    private final Map<String, String> receivedCandidates = new ConcurrentHashMap<>();
     private final AtomicLong candidateSequence = new AtomicLong();
     private ExecutorService signalingExecutor = Executors.newSingleThreadExecutor();
     private PowerManager.WakeLock wakeLock;
@@ -130,11 +135,13 @@ public class CameraForegroundService extends Service {
     private volatile String lastCommandId = "";
     private volatile boolean stopped = true;
     private volatile boolean starting;
+    private volatile boolean pausedForScreenOff;
     private boolean foregroundStartFailed;
     private volatile boolean remoteDescriptionSet;
     private volatile String lastRemoteOfferSdp = "";
     private volatile String pendingRemoteOfferSdp = "";
     private volatile long lastStreamStatusUpdateAt;
+    private volatile String lastPublishedStreamStatus = "";
     private FirebaseRtdbRestClient database;
     private PeerConnectionFactory factory;
     private volatile PeerConnection peerConnection;
@@ -157,6 +164,7 @@ public class CameraForegroundService extends Service {
     public static boolean stopExistingStream(Context context, String streamMode) {
         if (context == null || !isRestartableMode(streamMode)) return false;
 
+        cancelPendingStart(streamMode);
         CameraForegroundService service = ACTIVE_SERVICE_INSTANCES.get(streamMode);
         if (service != null) {
             service.stopStreaming("stopped", true, true);
@@ -226,25 +234,35 @@ public class CameraForegroundService extends Service {
                         ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
     }
 
+    public static boolean isScreenOn(Context context) {
+        if (context == null) return false;
+        PowerManager powerManager =
+                (PowerManager) context.getApplicationContext().getSystemService(Context.POWER_SERVICE);
+        return powerManager != null && powerManager.isInteractive();
+    }
+
     public static boolean restartSavedStream(Context context, String streamMode) {
         if (context == null || (!"camera".equals(streamMode) && !"audio".equals(streamMode))) {
             return true;
         }
         CameraForegroundService service = ACTIVE_SERVICE_INSTANCES.get(streamMode);
         if (service != null && service.isActiveFor(streamMode, service.deviceId)) return true;
-        if (!HeartbeatRecoveryManager.isRecoveryEnabled(context)) {
-            return true;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !isAppVisible()) {
-            if ("audio".equals(streamMode)) pendingAudioRecovery = true;
-            else pendingCameraRecovery = true;
-            Log.i(TAG, "Deferring " + streamMode + " recovery until the app is visible.");
+        boolean screenOn = isScreenOn(context);
+        if (!screenOn && service != null && service.pausedForScreenOff) return true;
+        boolean pendingRecovery = "audio".equals(streamMode)
+                ? pendingAudioRecovery
+                : pendingCameraRecovery;
+        if (!HeartbeatRecoveryManager.isRecoveryEnabled(context) && !pendingRecovery) {
             return true;
         }
         String key = restartConfigKey(streamMode);
         String encryptedConfig = context.getSharedPreferences(RESTART_PREFS, MODE_PRIVATE)
                 .getString(key, null);
         if (encryptedConfig == null) return true;
+        if (!screenOn) {
+            if ("audio".equals(streamMode)) pendingAudioRecovery = true;
+            else pendingCameraRecovery = true;
+        }
 
         Class<? extends CameraForegroundService> serviceClass =
                 "audio".equals(streamMode) ? AudioForegroundService.class : CameraForegroundService.class;
@@ -254,30 +272,45 @@ public class CameraForegroundService extends Service {
             ContextCompat.startForegroundService(context.getApplicationContext(), serviceIntent);
             return true;
         } catch (RuntimeException error) {
+            if ("audio".equals(streamMode)) pendingAudioRecovery = true;
+            else pendingCameraRecovery = true;
             Log.w(TAG, "Unable to restart the saved " + streamMode + " stream.", error);
             return false;
         }
     }
 
     public static void onAppBecameVisible(Context context) {
-        if (context == null || !isAppVisible()) return;
+        if (context == null || !isScreenOn(context)) return;
+        if (!KidGuardController.isMasterEnabled(context)) {
+            cancelPendingStarts();
+            return;
+        }
         Intent cameraStartIntent = pendingCameraStartIntent;
-        if (cameraStartIntent != null) {
+        if (!KidGuardController.isCameraEnabled(context)) {
+            cancelPendingStart("camera");
+        } else if (cameraStartIntent != null) {
             pendingCameraStartIntent = null;
             pendingCameraRecovery = false;
             startPendingStream(context, "camera", cameraStartIntent);
         } else if (pendingCameraRecovery) {
-            pendingCameraRecovery = false;
-            restartSavedStream(context.getApplicationContext(), "camera");
+            if (restartSavedStream(context.getApplicationContext(), "camera")) {
+                pendingCameraRecovery = false;
+            }
         }
         Intent audioStartIntent = pendingAudioStartIntent;
-        if (audioStartIntent != null) {
+        if (!KidGuardController.isMicEnabled(context)) {
+            cancelPendingStart("audio");
+        } else if (audioStartIntent != null) {
             pendingAudioStartIntent = null;
             pendingAudioRecovery = false;
             startPendingStream(context, "audio", audioStartIntent);
         } else if (pendingAudioRecovery) {
-            pendingAudioRecovery = false;
-            restartSavedStream(context.getApplicationContext(), "audio");
+            if (restartSavedStream(context.getApplicationContext(), "audio")) {
+                pendingAudioRecovery = false;
+            }
+        }
+        for (CameraForegroundService service : ACTIVE_SERVICE_INSTANCES.values()) {
+            if (service != null) service.refreshStreamStatusFromHeartbeat();
         }
     }
 
@@ -421,9 +454,132 @@ public class CameraForegroundService extends Service {
         }
     }
 
+    private void pauseForScreenOff() {
+        synchronized (this) {
+            if (!isRestartableMode(mode) || stopped) return;
+            stopped = true;
+            starting = false;
+            pausedForScreenOff = true;
+            if ("audio".equals(mode)) pendingAudioRecovery = true;
+            else pendingCameraRecovery = true;
+            if (signalingPoll != null) {
+                mainHandler.removeCallbacks(signalingPoll);
+                signalingPoll = null;
+            }
+            lastRemoteOfferSdp = "";
+            pendingRemoteOfferSdp = "";
+            remoteDescriptionSet = false;
+            receivedCandidates.clear();
+            releaseWakeLock();
+
+            FirebaseRtdbRestClient client = database;
+            String path = deviceId == null ? null : streamPath();
+            JSONObject pendingStatus = new JSONObject();
+            try {
+                pendingStatus.put("status", "pending");
+                pendingStatus.put("updatedAt", System.currentTimeMillis());
+                pendingStatus.put("parentUid", parentUid);
+                pendingStatus.put("deviceId", deviceId);
+            } catch (Exception error) {
+                Log.e(TAG, "Unable to prepare pending stream status for screen-off.", error);
+            }
+
+            try {
+                ensureSignalingExecutor().execute(() -> {
+                    try {
+                        disposeStreamResources(true);
+                    } catch (RuntimeException error) {
+                        Log.e(TAG, "Unable to fully dispose stream resources after screen-off.", error);
+                    }
+                    if (client != null && path != null) {
+                        try {
+                            client.patch(path, pendingStatus);
+                            lastStreamStatusUpdateAt = System.currentTimeMillis();
+                            lastPublishedStreamStatus = "pending";
+                        } catch (Exception error) {
+                            Log.e(TAG, "Unable to mark the stream pending after screen-off.", error);
+                        }
+                    }
+                    sendStatus("pending", null);
+                });
+            } catch (RejectedExecutionException error) {
+                Log.e(TAG, "Unable to queue screen-off stream cleanup.", error);
+                try {
+                    disposeStreamResources(true);
+                } catch (RuntimeException cleanupError) {
+                    Log.e(TAG, "Unable to fully dispose stream resources after screen-off.", cleanupError);
+                }
+                if (client != null && path != null) {
+                    try {
+                        client.patch(path, pendingStatus);
+                    } catch (Exception updateError) {
+                        Log.e(TAG, "Unable to mark the stream pending after screen-off.", updateError);
+                    }
+                }
+                sendStatus("pending", null);
+            }
+            HeartbeatWorkScheduler.ensureScheduled(this);
+        }
+    }
+
+    private void queuePendingStreamStatus() {
+        FirebaseRtdbRestClient client = database;
+        if (client == null || deviceId == null || mode == null) return;
+        String path = streamPath();
+        JSONObject pendingStatus = new JSONObject();
+        try {
+            pendingStatus.put("status", "pending");
+            pendingStatus.put("updatedAt", System.currentTimeMillis());
+            pendingStatus.put("parentUid", parentUid);
+            pendingStatus.put("deviceId", deviceId);
+        } catch (Exception error) {
+            Log.e(TAG, "Unable to prepare pending stream status while the screen is off.", error);
+            return;
+        }
+
+        try {
+            ensureSignalingExecutor().execute(() -> {
+                try {
+                    client.patch(path, pendingStatus);
+                    lastStreamStatusUpdateAt = System.currentTimeMillis();
+                    lastPublishedStreamStatus = "pending";
+                    sendStatus("pending", null);
+                } catch (Exception error) {
+                    Log.e(TAG, "Unable to mark the stream pending while the screen is off.", error);
+                }
+            });
+        } catch (RejectedExecutionException error) {
+            Log.e(TAG, "Unable to queue pending stream status.", error);
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        screenStateReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null) return;
+                if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                    pauseForScreenOff();
+                } else if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                    onAppBecameVisible(getApplicationContext());
+                }
+            }
+        };
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(screenStateReceiver, filter);
+            }
+            screenStateReceiverRegistered = true;
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to register screen-state receiver.", error);
+        }
     }
 
     @Override
@@ -464,19 +620,9 @@ public class CameraForegroundService extends Service {
         Log.i(TAG, "onStartCommand action=" + action + " mode=" + mode +
                 " foregroundPromoted=" + foregroundPromoted);
 
-        boolean alreadyActive = !stopped && (starting || peerConnection != null);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-                !alreadyActive && !isAppVisible()) {
-            Log.w(TAG, "Rejecting background " + mode + " foreground-service start.");
-            HeartbeatWorkScheduler.ensureScheduled(this);
-            String commandId = intent == null ? null : intent.getStringExtra("commandId");
-            sendStatus(
-                    "error",
-                    "Open KidGuard on the child device to start camera or microphone streaming.",
-                    commandId
-            );
-            stopStreaming("error", false, false);
-            return START_NOT_STICKY;
+        if (!isScreenOn(this) && isRestartableMode(mode)) {
+            if ("audio".equals(mode)) pendingAudioRecovery = true;
+            else pendingCameraRecovery = true;
         }
 
         if (!(this instanceof AudioForegroundService) &&
@@ -632,13 +778,34 @@ public class CameraForegroundService extends Service {
         }
 
         try {
+            FirebaseRtdbRestClient previousDatabase = database;
             database = new FirebaseRtdbRestClient(apiKey, databaseUrl, refreshToken, uid);
+            if (previousDatabase != null) {
+                try {
+                    ensureSignalingExecutor().execute(previousDatabase::clearCredentials);
+                } catch (RejectedExecutionException error) {
+                    previousDatabase.clearCredentials();
+                }
+            }
         } catch (IllegalArgumentException error) {
             sendStatus("error", error.getMessage());
             stopStreaming("error", false, false);
             return START_NOT_STICKY;
         }
 
+        if (!isScreenOn(this) && isRestartableMode(mode)) {
+            stopped = true;
+            starting = false;
+            pausedForScreenOff = true;
+            if ("audio".equals(mode)) pendingAudioRecovery = true;
+            else pendingCameraRecovery = true;
+            queuePendingStreamStatus();
+            releaseWakeLock();
+            HeartbeatWorkScheduler.ensureScheduled(this);
+            return START_STICKY;
+        }
+
+        pausedForScreenOff = false;
         starting = true;
         ACTIVE_STREAMS.put(mode, deviceId);
         ACTIVE_SERVICE_INSTANCES.put(mode, this);
@@ -670,25 +837,8 @@ public class CameraForegroundService extends Service {
             }
             int serviceType = this instanceof AudioForegroundService
                     ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                    : ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA |
-                      (hasAudioPermission && microphonePermissionGranted
-                          ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                          : 0);
-            try {
-                startForeground(notificationId(), notification, serviceType);
-            } catch (SecurityException error) {
-                if (!"camera".equals(mode) ||
-                        (serviceType & ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) == 0) {
-                    throw error;
-                }
-                Log.w(TAG, "Microphone foreground-service type was denied; retrying camera-only.", error);
-                hasAudioPermission = false;
-                startForeground(
-                        notificationId(),
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-                );
-            }
+                    : ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+            startForeground(notificationId(), notification, serviceType);
         } else {
             startForeground(notificationId(), notification);
         }
@@ -970,7 +1120,7 @@ public class CameraForegroundService extends Service {
             if ("audio".equals(mode) && !canCaptureAudio) {
                 throw new IllegalStateException("Microphone permission is required for audio streaming.");
             }
-            if (!"screen".equals(mode) && canCaptureAudio) {
+            if ("audio".equals(mode) && canCaptureAudio) {
                 audioSource = factory.createAudioSource(new MediaConstraints());
                 audioTrack = factory.createAudioTrack("kidguard-audio", audioSource);
                 peerConnection.addTrack(audioTrack, Collections.singletonList("kidguard-stream"));
@@ -979,13 +1129,15 @@ public class CameraForegroundService extends Service {
             setVideoBitrate();
             long now = System.currentTimeMillis();
             JSONObject initialState = new JSONObject();
-            initialState.put("status", "active");
+            String initialStatus = isScreenOn(this) ? "active" : "pending";
+            initialState.put("status", initialStatus);
             initialState.put("mode", mode);
             initialState.put("parentUid", parentUid);
             initialState.put("deviceId", deviceId);
             initialState.put("startedAt", now);
             initialState.put("updatedAt", now);
             lastStreamStatusUpdateAt = now;
+            lastPublishedStreamStatus = initialStatus;
 
             if (stopped) return;
             database.patch(streamPath(), initialState);
@@ -1102,11 +1254,9 @@ public class CameraForegroundService extends Service {
             value.put("sdpMLineIndex", candidate.sdpMLineIndex);
             value.put("parentUid", parentUid);
             value.put("deviceId", deviceId);
-            database.put(
-                    streamPath() + "/childCandidates/" +
-                            (System.currentTimeMillis() + candidateSequence.incrementAndGet()),
-                    value
-            );
+            value.put("stage", 0);
+            long slot = Math.floorMod(candidateSequence.getAndIncrement(), ICE_CANDIDATE_SLOT_COUNT);
+            database.put(streamPath() + "/childCandidates/candidate_" + slot, value);
         } catch (Exception error) {
             Log.e(TAG, "Could not publish a WebRTC ICE candidate.", error);
         }
@@ -1126,7 +1276,9 @@ public class CameraForegroundService extends Service {
             JSONObject stream = database.get(streamPath());
             if (stream != null) {
                 JSONObject offer = stream.optJSONObject("offer");
-                if (offer != null && offer.has("sdp")) {
+                if (offer != null &&
+                        offer.optInt("stage", -1) == -1 &&
+                        !offer.optString("sdp", "").trim().isEmpty()) {
                     answerRemoteOffer(
                             offer.optString("sdp", ""),
                             offer.optString("type", "offer")
@@ -1137,9 +1289,11 @@ public class CameraForegroundService extends Service {
                     Iterator<String> keys = candidates.keys();
                     while (keys.hasNext()) {
                         String key = keys.next();
-                        if (!receivedCandidates.add(key)) continue;
                         JSONObject item = candidates.optJSONObject(key);
                         if (item == null) continue;
+                        String candidateValue = item.toString();
+                        if (candidateValue.equals(receivedCandidates.get(key))) continue;
+                        receivedCandidates.put(key, candidateValue);
                         peerConnection.addIceCandidate(new IceCandidate(
                                 item.optString("sdpMid", null),
                                 item.optInt("sdpMLineIndex"),
@@ -1212,21 +1366,24 @@ public class CameraForegroundService extends Service {
     private void updateStreamStatusIfNeeded() throws Exception {
         if (stopped || database == null) return;
         long now = System.currentTimeMillis();
-        if (now - lastStreamStatusUpdateAt < 15_000L) return;
+        String statusValue = isScreenOn(this) ? "active" : "pending";
+        if (statusValue.equals(lastPublishedStreamStatus) &&
+                now - lastStreamStatusUpdateAt < 15_000L) return;
         JSONObject status = new JSONObject();
-        status.put("status", "active");
+        status.put("status", statusValue);
         status.put("updatedAt", now);
         status.put("parentUid", parentUid);
         status.put("deviceId", deviceId);
         database.patch(streamPath(), status);
         lastStreamStatusUpdateAt = now;
+        lastPublishedStreamStatus = statusValue;
     }
 
     private void answerRemoteOffer(String sdp, String type) {
         PeerConnection connection = peerConnection;
         if (connection == null || stopped || sdp == null || sdp.isEmpty() ||
                 sdp.equals(lastRemoteOfferSdp) || sdp.equals(pendingRemoteOfferSdp) ||
-                connection.signalingState() != PeerConnection.SignalingState.STABLE) {
+                connection.signalingState() == PeerConnection.SignalingState.CLOSED) {
             return;
         }
 
@@ -1292,12 +1449,13 @@ public class CameraForegroundService extends Service {
             payload.put("type", answer.type.canonicalForm());
             payload.put("sdp", answer.description);
             payload.put("answeredAt", now);
+            payload.put("stage", 1);
             payload.put("parentUid", parentUid);
             payload.put("deviceId", deviceId);
 
             JSONObject update = new JSONObject();
             update.put("answer", payload);
-            update.put("status", "active");
+            update.put("status", isScreenOn(this) ? "active" : "pending");
             update.put("updatedAt", now);
             update.put("parentUid", parentUid);
             update.put("deviceId", deviceId);
@@ -1305,6 +1463,7 @@ public class CameraForegroundService extends Service {
             Log.i(TAG, "answer_published mode=" + mode);
             pendingRemoteOfferSdp = "";
             lastStreamStatusUpdateAt = now;
+            lastPublishedStreamStatus = update.optString("status");
         } catch (Exception error) {
             pendingRemoteOfferSdp = "";
             fail("Unable to publish the WebRTC answer: " + error.getMessage());
@@ -1396,11 +1555,90 @@ public class CameraForegroundService extends Service {
         stopStreaming("error", true, true);
     }
 
+    private synchronized void disposeStreamResources(boolean disposeFactory) {
+        PeerConnection connection = peerConnection;
+        peerConnection = null;
+        if (connection != null) {
+            try {
+                connection.close();
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to close the WebRTC peer connection.", error);
+            }
+            try {
+                connection.dispose();
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to dispose the WebRTC peer connection.", error);
+            }
+        }
+        VideoCapturer activeCapturer = capturer;
+        capturer = null;
+        if (activeCapturer != null) {
+            try {
+                activeCapturer.stopCapture();
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to stop the media capturer.", error);
+            }
+            try {
+                activeCapturer.dispose();
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to dispose the media capturer.", error);
+            }
+        }
+
+        if (videoTrack != null) {
+            try { videoTrack.dispose(); } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to dispose the video track.", error);
+            }
+            videoTrack = null;
+        }
+        if (audioTrack != null) {
+            try { audioTrack.dispose(); } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to dispose the audio track.", error);
+            }
+            audioTrack = null;
+        }
+        if (videoSource != null) {
+            try { videoSource.dispose(); } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to dispose the video source.", error);
+            }
+            videoSource = null;
+        }
+        if (audioSource != null) {
+            try { audioSource.dispose(); } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to dispose the audio source.", error);
+            }
+            audioSource = null;
+        }
+        if (textureHelper != null) {
+            try { textureHelper.dispose(); } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to dispose the capture texture helper.", error);
+            }
+            textureHelper = null;
+        }
+        if (disposeFactory && factory != null) {
+            try { factory.dispose(); } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to dispose the peer connection factory.", error);
+            }
+            factory = null;
+        }
+        if (eglBase != null) {
+            try { eglBase.release(); } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to release EGL resources.", error);
+            }
+            eglBase = null;
+        }
+    }
+
     private synchronized void stopStreaming(
             String finalStatus,
             boolean publishStopState,
             boolean shouldClearRestartConfig
     ) {
+        if (shouldClearRestartConfig && isRestartableMode(mode)) {
+            cancelPendingStart(mode);
+        }
         if (stopped) {
             if (shouldClearRestartConfig && isRestartableMode(mode)) {
                 clearRestartConfiguration();
@@ -1411,8 +1649,33 @@ public class CameraForegroundService extends Service {
                 ACTIVE_SERVICE_INSTANCES.remove(mode, this);
                 if (deviceId != null) ACTIVE_STREAMS.remove(mode, deviceId);
             }
+            boolean stopUpdateQueued = false;
+            if (publishStopState && database != null && deviceId != null && mode != null) {
+                FirebaseRtdbRestClient client = database;
+                JSONObject status = new JSONObject();
+                try {
+                    status.put("status", finalStatus);
+                    status.put("updatedAt", System.currentTimeMillis());
+                    status.put("parentUid", parentUid);
+                    status.put("deviceId", deviceId);
+                    String path = streamPath();
+                    ensureSignalingExecutor().execute(() -> {
+                        try {
+                            client.patch(path, status);
+                        } catch (Exception error) {
+                            Log.e(TAG, "Unable to update stream stop status.", error);
+                        } finally {
+                            client.clearCredentials();
+                        }
+                    });
+                    stopUpdateQueued = true;
+                } catch (Exception error) {
+                    if (client != null) client.clearCredentials();
+                    Log.e(TAG, "Unable to prepare stream stop update.", error);
+                }
+            }
             if (database != null) {
-                database.clearCredentials();
+                if (!stopUpdateQueued) database.clearCredentials();
                 database = null;
             }
             releaseWakeLock();
@@ -1444,13 +1707,9 @@ public class CameraForegroundService extends Service {
             if (publishStopState && database != null && deviceId != null && mode != null) {
                 JSONObject status = new JSONObject();
                 status.put("status", finalStatus);
-                status.put("stoppedAt", System.currentTimeMillis());
+                status.put("updatedAt", System.currentTimeMillis());
                 status.put("parentUid", parentUid);
                 status.put("deviceId", deviceId);
-                status.put("offer", JSONObject.NULL);
-                status.put("answer", JSONObject.NULL);
-                status.put("childCandidates", JSONObject.NULL);
-                status.put("parentCandidates", JSONObject.NULL);
 
                 FirebaseRtdbRestClient client = database;
                 String path = streamPath();
@@ -1473,27 +1732,7 @@ public class CameraForegroundService extends Service {
             Log.e(TAG, "Unable to prepare stream stop update.", error);
         }
 
-        if (peerConnection != null) {
-            peerConnection.close();
-            peerConnection.dispose();
-            peerConnection = null;
-        }
-        try {
-            if (capturer != null) {
-                capturer.stopCapture();
-                capturer.dispose();
-                capturer = null;
-            }
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-        }
-
-        if (videoTrack != null) { videoTrack.dispose(); videoTrack = null; }
-        if (audioTrack != null) { audioTrack.dispose(); audioTrack = null; }
-        if (videoSource != null) { videoSource.dispose(); videoSource = null; }
-        if (audioSource != null) { audioSource.dispose(); audioSource = null; }
-        if (textureHelper != null) { textureHelper.dispose(); textureHelper = null; }
-        if (eglBase != null) { eglBase.release(); eglBase = null; }
+        disposeStreamResources(false);
 
         if (database != null && !stopUpdateQueued) {
             database.clearCredentials();
@@ -1584,7 +1823,28 @@ public class CameraForegroundService extends Service {
         if (!stopped) {
             stopStreaming("error", false, false);
         }
+        if (screenStateReceiverRegistered && screenStateReceiver != null) {
+            try {
+                unregisterReceiver(screenStateReceiver);
+            } catch (IllegalArgumentException error) {
+                Log.w(TAG, "Screen-state receiver was already unregistered.", error);
+            }
+            screenStateReceiverRegistered = false;
+        }
+        if (mode != null) {
+            ACTIVE_SERVICE_INSTANCES.remove(mode, this);
+            if (deviceId != null) ACTIVE_STREAMS.remove(mode, deviceId);
+        }
         releaseWakeLock();
+        if (database != null) {
+            FirebaseRtdbRestClient client = database;
+            database = null;
+            try {
+                ensureSignalingExecutor().execute(client::clearCredentials);
+            } catch (RejectedExecutionException error) {
+                client.clearCredentials();
+            }
+        }
         if (signalingExecutor != null && !signalingExecutor.isShutdown()) {
             signalingExecutor.shutdown();
         }

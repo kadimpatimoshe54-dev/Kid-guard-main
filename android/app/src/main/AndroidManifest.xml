@@ -134,13 +134,13 @@
             android:stopWithTask="false"
             android:foregroundServiceType="mediaProjection" />
 
-        <!-- Native Camera + Microphone WebRTC Service -->
+        <!-- Native Camera WebRTC Service -->
         <service
             android:name=".service.CameraForegroundService"
             android:enabled="true"
             android:exported="false"
             android:stopWithTask="false"
-            android:foregroundServiceType="camera|microphone|dataSync" />
+            android:foregroundServiceType="camera|dataSync" />
 
         <!-- Dedicated Microphone Stream Service -->
         <service

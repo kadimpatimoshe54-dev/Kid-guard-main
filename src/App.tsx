@@ -2872,7 +2872,7 @@ const AppContent: React.FC = () => {
                 <div>
                   <h3 className="text-sm font-black text-[#1D302B]">Protection service controls</h3>
                   <p className="text-xs text-[#71807B] mt-1">
-                    Enabled services require the app to be visible when started.
+                    Sub-switches control individual services; master protection controls remote starts.
                   </p>
                 </div>
                 <span
@@ -2929,11 +2929,7 @@ const AppContent: React.FC = () => {
                 ] as const).map(({ key, label, description }) => (
                   <label
                     key={key}
-                    className={`flex items-center justify-between gap-3 p-3 rounded-xl border ${
-                      protectionControlState.masterOn
-                        ? 'bg-white border-[#E8ECE9]'
-                        : 'bg-neutral-50 border-neutral-200 opacity-60'
-                    }`}
+                    className="flex items-center justify-between gap-3 p-3 rounded-xl border bg-white border-[#E8ECE9]"
                   >
                     <span>
                       <span className="block text-xs font-bold text-[#1D302B]">{label}</span>
@@ -2942,7 +2938,6 @@ const AppContent: React.FC = () => {
                     <input
                       type="checkbox"
                       checked={protectionControlState[key]}
-                      disabled={!protectionControlState.masterOn}
                       onChange={(event) => void applyProtectionSubSwitches(
                         protectionControlState,
                         { [key]: event.target.checked }

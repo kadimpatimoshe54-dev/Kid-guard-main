@@ -18,7 +18,6 @@ import {
   get,
   remove,
   push,
-  onChildAdded,
   onDisconnect,
   runTransaction,
 } from "firebase/database";
@@ -496,6 +495,8 @@ export const updateStreamStatus = async (
   });
 };
 
+let iceSlotCounter = 0;
+
 export const sendSDP = async (
   code: string,
   mode: StreamMode,
@@ -510,6 +511,8 @@ export const sendSDP = async (
   return set(pathRef(code, `${streamChannel(mode)}/${type}`), clean({
     type: sdp.type,
     sdp: sdp.sdp,
+    stage: type === "offer" ? -1 : 1,
+    updatedAt: Date.now(),
     ...streamMetadata(code, metadata),
   }));
 };
@@ -535,10 +538,13 @@ export const addIce = (
   const c = norm(code);
   if (!c || !candidate || isCancelled()) return Promise.resolve();
   const raw = typeof (candidate as any).toJSON === "function" ? (candidate as any).toJSON() : candidate;
+  const slotIndex = (iceSlotCounter++) % 32;
   return ensureAuthenticatedUser().then(() => {
     if (isCancelled()) return;
-    return push(pathRef(c, `${streamChannel(mode)}/${side}`), clean({
+    return set(pathRef(c, `${streamChannel(mode)}/${side}/candidate_${slotIndex}`), clean({
       ...raw,
+      stage: 0,
+      updatedAt: Date.now(),
       ...streamMetadata(c, metadata),
     }));
   });
@@ -552,24 +558,23 @@ export const watchIce = (
 ) => {
   const c = norm(code);
   if (!c) return () => {};
-  let cancelled = false;
-  let unsubscribe: (() => void) | undefined;
-  const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
-    if (cancelled) return;
-    unsubscribe?.();
-    unsubscribe = undefined;
-    if (isEmailPasswordUser(user)) {
-      unsubscribe = onChildAdded(pathRef(c, `${streamChannel(mode)}/${side}`), (snap) => {
-        const val = snap.val();
-        if (val) cb(val);
-      });
-    }
-  }, (error) => console.error("Firebase authentication failed before ICE subscription:", error));
-  return () => {
-    cancelled = true;
-    unsubscribeAuth();
-    unsubscribe?.();
-  };
+  const seenCandidates = new Map<string, string>();
+  return watchData(code, `${streamChannel(mode)}/${side}`, (value) => {
+    if (!value || typeof value !== "object") return;
+
+    Object.entries(value).forEach(([slot, candidate]) => {
+      if (!candidate || typeof candidate !== "object") return;
+      const iceCandidate = candidate as RTCIceCandidateInit & { sdpMLineIndex?: number | null };
+      const candidateValue = String(iceCandidate.candidate ?? "");
+      const sdpMid = String(iceCandidate.sdpMid ?? "");
+      const sdpMLineIndex = iceCandidate.sdpMLineIndex ?? "";
+      const fingerprint = `${candidateValue}|${sdpMid}|${String(sdpMLineIndex)}`;
+
+      if (!candidateValue || seenCandidates.get(slot) === fingerprint) return;
+      seenCandidates.set(slot, fingerprint);
+      cb(iceCandidate);
+    });
+  });
 };
 
 export const stopStreamNode = async (
@@ -584,10 +589,6 @@ export const stopStreamNode = async (
   return update(pathRef(code, streamChannel(mode)), {
     status: "stopped",
     updatedAt: Date.now(),
-    offer: null,
-    answer: null,
-    childCandidates: null,
-    parentCandidates: null,
     parentUid: metadata.parentUid ?? null,
     deviceId: metadata.deviceId ?? norm(code),
   });

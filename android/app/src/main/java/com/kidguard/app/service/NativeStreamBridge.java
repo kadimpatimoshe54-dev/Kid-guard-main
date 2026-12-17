@@ -108,10 +108,15 @@ public final class NativeStreamBridge {
         putIfPresent(intent, CameraForegroundService.EXTRA_ICE_SERVERS, args.get("iceServers"));
         Object hasAudioPermission = args.get(CameraForegroundService.EXTRA_HAS_AUDIO_PERMISSION);
         if (hasAudioPermission instanceof Boolean) {
-            intent.putExtra(
-                    CameraForegroundService.EXTRA_HAS_AUDIO_PERMISSION,
-                    (Boolean) hasAudioPermission
-            );
+            intent.putExtra(CameraForegroundService.EXTRA_HAS_AUDIO_PERMISSION,
+                    (Boolean) hasAudioPermission);
+        } else if (hasAudioPermission instanceof CharSequence) {
+            String value = hasAudioPermission.toString().trim();
+            if ("true".equalsIgnoreCase(value)) {
+                intent.putExtra(CameraForegroundService.EXTRA_HAS_AUDIO_PERMISSION, true);
+            } else if ("false".equalsIgnoreCase(value)) {
+                intent.putExtra(CameraForegroundService.EXTRA_HAS_AUDIO_PERMISSION, false);
+            }
         }
     }
 

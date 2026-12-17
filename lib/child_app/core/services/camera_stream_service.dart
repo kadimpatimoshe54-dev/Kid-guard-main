@@ -1,21 +1,17 @@
-import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'foreground_task_service.dart';
-import 'rtdb_client_service.dart';
 import '../../../shared/ice_server_config.dart';
 
 class CameraStreamService {
   static const MethodChannel _channel =
       MethodChannel('com.kidguard.app/native_stream');
 
-  final RtdbClientService _rtdbClient;
   final ForegroundTaskService _foregroundService;
 
   bool _isStreaming = false;
   bool _isDisposed = false;
   String _cameraFacing = 'back';
-  bool _isMicMuted = false;
   String _currentDeviceId = '';
   String _parentUid = '';
   String? _lastError;
@@ -24,14 +20,11 @@ class CameraStreamService {
   void Function(String error)? onError;
 
   CameraStreamService({
-    RtdbClientService? rtdbClient,
     ForegroundTaskService? foregroundService,
-  })  : _rtdbClient = rtdbClient ?? RtdbClientService(),
-        _foregroundService = foregroundService ?? ForegroundTaskService();
+  }) : _foregroundService = foregroundService ?? ForegroundTaskService();
 
   bool get isStreaming => _isStreaming;
   String get cameraFacing => _cameraFacing;
-  bool get isMicMuted => _isMicMuted;
   dynamic get localStream => null;
   String? get lastError => _lastError;
 
@@ -156,44 +149,6 @@ class CameraStreamService {
     }
   }
 
-  Future<bool> toggleAudioMute(String deviceId) async {
-    if (_isDisposed) return false;
-
-    final cleanedDeviceId = deviceId.trim().isNotEmpty
-        ? deviceId.trim()
-        : _currentDeviceId.trim();
-    if (cleanedDeviceId.isNotEmpty) {
-      _currentDeviceId = cleanedDeviceId;
-    }
-
-    final previousMuteState = _isMicMuted;
-    final nextMuteState = !_isMicMuted;
-    _isMicMuted = nextMuteState;
-    _lastError = null;
-
-    if (_isStreaming && _currentDeviceId.isNotEmpty) {
-      try {
-        await _rtdbClient.updatePath(
-          'devices/$_currentDeviceId/stream',
-          {
-            'micMuted': _isMicMuted,
-            'parentUid': _parentUid,
-            'deviceId': _currentDeviceId,
-          },
-        );
-      } catch (e) {
-        _isMicMuted = previousMuteState;
-        if (_isDisposed) return false;
-        _lastError = 'Mute update failed: $e';
-        onError?.call(_lastError!);
-        return false;
-      }
-    }
-
-    if (_isDisposed) return false;
-    return true;
-  }
-
   Future<bool> stopStream(String deviceId) async {
     final cleanedDeviceId = deviceId.trim().isNotEmpty
         ? deviceId.trim()
@@ -234,6 +189,5 @@ class CameraStreamService {
   void dispose() {
     if (_isDisposed) return;
     _isDisposed = true;
-    unawaited(stopStream(_currentDeviceId));
   }
 }

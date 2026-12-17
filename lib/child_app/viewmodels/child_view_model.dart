@@ -662,7 +662,12 @@ class ChildViewModel extends ChangeNotifier {
               preferredFacing: control['cameraFacing'] as String?,
             );
           } else if (cmdLower == 'toggleaudiomute') {
-            await cameraStreamService.toggleAudioMute(_deviceId);
+            final updated = await audioStreamService.toggleAudioMute();
+            if (!updated) {
+              commandSuccess = false;
+              commandError = audioStreamService.lastError ??
+                  'Unable to update microphone mute state.';
+            }
           } else if (cmdLower == 'startscreenshare') {
             final started = await startScreenMirror();
             if (!started) {
@@ -672,12 +677,22 @@ class ChildViewModel extends ChangeNotifier {
           } else if (cmdLower == 'stopscreenshare') {
             await stopScreenMirror();
           } else if (cmdLower == 'startaudio' || cmdLower == 'startaudiostream') {
-            await audioStreamService.startAudioStream(
+            final started = await audioStreamService.startAudioStream(
               deviceId: _deviceId,
               parentUid: _parentUid ?? control['parentUid']?.toString() ?? '',
             );
+            if (!started) {
+              commandSuccess = false;
+              commandError = audioStreamService.lastError ??
+                  'Unable to start microphone streaming.';
+            }
           } else if (cmdLower == 'stopaudio' || cmdLower == 'stopaudiostream') {
-            await audioStreamService.stopAudioStream(_deviceId);
+            final stopped = await audioStreamService.stopAudioStream(_deviceId);
+            if (!stopped) {
+              commandSuccess = false;
+              commandError = audioStreamService.lastError ??
+                  'Unable to stop microphone streaming.';
+            }
           } else if (cmdLower == 'synclocation') {
             await locationService.syncCurrentLocation(_deviceId);
           }

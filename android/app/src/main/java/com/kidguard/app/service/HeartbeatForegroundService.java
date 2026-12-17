@@ -62,6 +62,7 @@ public final class HeartbeatForegroundService extends Service {
             startForegroundWithNotification();
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to promote the heartbeat service to the foreground.", error);
+            foregroundActive = false;
             stopSelfResult(startId);
             return START_NOT_STICKY;
         }
@@ -75,6 +76,7 @@ public final class HeartbeatForegroundService extends Service {
             pendingCommandIds.clear();
             HeartbeatWorkScheduler.cancel(this);
             HeartbeatRecoveryManager.clearSessionCredentials(this);
+            foregroundActive = false;
             stopSelfResult(startId);
             return START_NOT_STICKY;
         }
@@ -83,6 +85,7 @@ public final class HeartbeatForegroundService extends Service {
                 HeartbeatRecoveryManager.isRecoveryPaused(this) ||
                 !HeartbeatRecoveryManager.hasValidRecoverySession(this)) {
             Log.w(TAG, "Heartbeat service is not starting because the paired session is unavailable.");
+            foregroundActive = false;
             stopSelfResult(startId);
             return START_NOT_STICKY;
         }
@@ -91,6 +94,7 @@ public final class HeartbeatForegroundService extends Service {
                 !ACTION_START.equals(action) &&
                 !ACTION_WAKE_HEARTBEAT.equals(action)) {
             Log.w(TAG, "Ignoring unsupported heartbeat service action " + action + ".");
+            foregroundActive = false;
             stopSelfResult(startId);
             return START_NOT_STICKY;
         }

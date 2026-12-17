@@ -17,9 +17,15 @@ class AudioStreamService {
   RTCPeerConnection? _peerConnection;
   StreamSubscription<DatabaseEvent>? _signalingSubscription;
   StreamSubscription<DatabaseEvent>? _iceSubscription;
+  final Map<String, String> _receivedParentCandidates = {};
 
   bool _isTransmitting = false;
+  bool _isMuted = false;
+  bool _remoteDescriptionSet = false;
   int _sampleRate = 44100;
+  int _candidateSequence = 0;
+  static const int _candidateSlotCount = 32;
+  final Map<String, Map<String, dynamic>> _parentCandidateSlots = {};
   String _currentDeviceId = '';
   String _parentUid = '';
   String? _lastError;
@@ -34,6 +40,7 @@ class AudioStreamService {
         _foregroundService = foregroundService ?? ForegroundTaskService();
 
   bool get isTransmitting => _isTransmitting;
+  bool get isMuted => _isMuted;
   int get sampleRate => _sampleRate;
   String? get lastError => _lastError;
 
@@ -74,6 +81,11 @@ class AudioStreamService {
       }
 
       _isTransmitting = true;
+      _isMuted = false;
+      _candidateSequence = 0;
+      _receivedParentCandidates.clear();
+      _parentCandidateSlots.clear();
+      _remoteDescriptionSet = false;
 
       // 3. Update RTDB status
       await _rtdbClient.updatePath(
@@ -130,7 +142,11 @@ class AudioStreamService {
 
           if (sdp != null && _peerConnection?.signalingState == RTCSignalingState.RTCSignalingStateStable) {
             try {
+              _remoteDescriptionSet = false;
+              _receivedParentCandidates.clear();
               await _peerConnection!.setRemoteDescription(RTCSessionDescription(sdp, type));
+              _remoteDescriptionSet = true;
+              await _applyParentCandidates();
               final createdAnswer = await _peerConnection!.createAnswer();
               await _peerConnection!.setLocalDescription(createdAnswer);
 
@@ -138,6 +154,7 @@ class AudioStreamService {
                 'answer': {
                   'type': createdAnswer.type,
                   'sdp': createdAnswer.sdp,
+                  'stage': 1,
                   'answeredAt': ServerValue.timestamp,
                   'parentUid': _parentUid,
                   'deviceId': _currentDeviceId,
@@ -152,34 +169,97 @@ class AudioStreamService {
     });
 
     // 2. Listen for Parent ICE Candidates
-    _iceSubscription = db.ref('devices/$deviceId/audio/parentCandidates').onChildAdded.listen((event) async {
-      final candidateData = event.snapshot.value;
-      if (candidateData is Map && _peerConnection != null) {
-        try {
-          await _peerConnection!.addCandidate(RTCIceCandidate(
-            candidateData['candidate'],
-            candidateData['sdpMid'],
-            candidateData['sdpMLineIndex'],
-          ));
-        } catch (e) {
-          debugPrint('Error adding ICE candidate: $e');
+    _iceSubscription =
+        db.ref('devices/$deviceId/audio/parentCandidates').onValue.listen(
+      (event) async {
+        final candidates = event.snapshot.value;
+        if (candidates is Map) {
+          _parentCandidateSlots.clear();
+          for (final entry in candidates.entries) {
+            final candidateData = entry.value;
+            if (candidateData is Map) {
+              _parentCandidateSlots[entry.key.toString()] =
+                  Map<String, dynamic>.from(candidateData);
+            }
+          }
+          await _applyParentCandidates();
         }
-      }
-    });
+      },
+    );
 
     // 3. Generate and push Child ICE Candidates
     _peerConnection!.onIceCandidate = (candidate) async {
       if (candidate.candidate != null) {
-        await db.ref('devices/$deviceId/audio/childCandidates').push().set({
+        final slot = _candidateSequence++ % _candidateSlotCount;
+        await db
+            .ref('devices/$deviceId/audio/childCandidates/candidate_$slot')
+            .set({
           'candidate': candidate.candidate,
           'sdpMid': candidate.sdpMid,
           'sdpMLineIndex': candidate.sdpMLineIndex,
+          'stage': 0,
           'timestamp': ServerValue.timestamp,
           'parentUid': _parentUid,
           'deviceId': _currentDeviceId,
         });
       }
     };
+  }
+
+  Future<void> _applyParentCandidates() async {
+    final peer = _peerConnection;
+    if (!_remoteDescriptionSet || peer == null) return;
+
+    for (final entry in _parentCandidateSlots.entries) {
+      final candidateValue = entry.value.toString();
+      if (_receivedParentCandidates[entry.key] == candidateValue) continue;
+      try {
+        await peer.addCandidate(RTCIceCandidate(
+          entry.value['candidate'],
+          entry.value['sdpMid'],
+          entry.value['sdpMLineIndex'],
+        ));
+        _receivedParentCandidates[entry.key] = candidateValue;
+      } catch (e) {
+        debugPrint('Error adding ICE candidate: $e');
+      }
+    }
+  }
+
+  Future<bool> toggleAudioMute() async {
+    final tracks = _audioStream?.getAudioTracks() ?? [];
+    if (tracks.isEmpty) {
+      _lastError = 'Microphone audio is not active.';
+      onError?.call(_lastError!);
+      return false;
+    }
+
+    final nextMuted = !_isMuted;
+    for (final track in tracks) {
+      track.enabled = !nextMuted;
+    }
+
+    try {
+      if (_currentDeviceId.isNotEmpty) {
+        await _rtdbClient.updatePath(
+          'devices/$_currentDeviceId/audio',
+          {
+            'muted': nextMuted,
+            'parentUid': _parentUid,
+            'deviceId': _currentDeviceId,
+          },
+        );
+      }
+      _isMuted = nextMuted;
+      return true;
+    } catch (e) {
+      for (final track in tracks) {
+        track.enabled = _isMuted;
+      }
+      _lastError = 'Audio mute update failed: $e';
+      onError?.call(_lastError!);
+      return false;
+    }
   }
 
   /// Stops physical microphone streaming
@@ -220,6 +300,8 @@ class AudioStreamService {
       onStateChanged?.call(false);
       return true;
     } catch (e) {
+      _lastError = 'Unable to stop audio stream: $e';
+      onError?.call(_lastError!);
       return false;
     }
   }
@@ -232,7 +314,5 @@ class AudioStreamService {
     }
   }
 
-  void dispose() {
-    stopAudioStream(_currentDeviceId);
-  }
+  void dispose() {}
 }

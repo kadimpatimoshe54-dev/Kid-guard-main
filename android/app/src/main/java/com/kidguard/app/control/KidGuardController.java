@@ -137,7 +137,7 @@ public final class KidGuardController {
         return prefs.getBoolean(KEY_LOCATION, false);
     }
 
-    public synchronized void setMasterOn(boolean enabled, boolean isAppVisible) {
+    public synchronized void setMasterOn(boolean enabled, boolean isScreenOn) {
         prefs.edit().putBoolean(KEY_MASTER, enabled).apply();
         lastError = "";
         if (!enabled) {
@@ -150,7 +150,7 @@ public final class KidGuardController {
                 isMicOn(),
                 isMirrorOn(),
                 isLocationOn(),
-                isAppVisible
+                isScreenOn
         );
     }
 
@@ -160,19 +160,14 @@ public final class KidGuardController {
             boolean mic,
             boolean mirror,
             boolean location,
-            boolean isAppVisible
+            boolean isScreenOn
     ) {
-        if (!isMasterOn()) {
-            stopEverything();
-            return;
-        }
-
-        if ((camera || mic || mirror || location) &&
-                (!hasAllPermissions() || !isAppVisible || !CameraForegroundService.isAppVisible())) {
+        boolean permissionsGranted = hasPermissionsForSubSwitches(camera, mic, mirror, location);
+        if ((camera || mic || mirror || location) && !permissionsGranted) {
             lastError =
-                    "Grant all required permissions and keep KidGuard visible before enabling device services.";
+                    "Grant the permissions required by enabled services.";
             throw new IllegalStateException(
-                    "Grant all required permissions and keep KidGuard visible before enabling device services."
+                    "Grant the permissions required by enabled services."
             );
         }
 
@@ -197,6 +192,44 @@ public final class KidGuardController {
                     : error.getMessage();
             throw error;
         }
+    }
+
+    private boolean hasPermissionsForSubSwitches(
+            boolean camera,
+            boolean mic,
+            boolean mirror,
+            boolean location
+    ) {
+        if (camera && ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.CAMERA
+        ) != PackageManager.PERMISSION_GRANTED) {
+            return false;
+        }
+        if (mic && ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.RECORD_AUDIO
+        ) != PackageManager.PERMISSION_GRANTED) {
+            return false;
+        }
+        if (location && (
+                ContextCompat.checkSelfPermission(
+                        appContext,
+                        Manifest.permission.ACCESS_FINE_LOCATION
+                ) != PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(
+                        appContext,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                ) != PackageManager.PERMISSION_GRANTED)) {
+            return false;
+        }
+        boolean mirrorOnly = mirror && !camera && !mic && !location;
+        return mirrorOnly ||
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                        appContext,
+                        Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED;
     }
 
     public synchronized void stopEverything() {
@@ -226,7 +259,7 @@ public final class KidGuardController {
                 lastError = "Screen-sharing permission was not granted.";
                 return;
             }
-            if (!isMasterOn() || !isMirrorOn()) {
+            if (!isMirrorOn()) {
                 lastError = "Screen sharing was disabled before Android consent completed.";
                 return;
             }
@@ -291,7 +324,11 @@ public final class KidGuardController {
         Map<String, Object> args = streamArguments();
         args.put(CameraForegroundService.EXTRA_MODE, "camera");
         args.put(CameraForegroundService.EXTRA_CAMERA_FACING, "back");
-        args.put(CameraForegroundService.EXTRA_HAS_AUDIO_PERMISSION, true);
+        args.put(
+                CameraForegroundService.EXTRA_HAS_AUDIO_PERMISSION,
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED
+        );
         if (!NativeStreamBridge.startCameraService(appContext, args)) {
             throw new IllegalStateException("Unable to start the camera foreground service.");
         }
