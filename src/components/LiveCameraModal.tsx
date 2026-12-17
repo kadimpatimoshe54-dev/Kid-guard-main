@@ -14,7 +14,6 @@ interface Props {
 
 export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const mediaElRef = useRef<HTMLAudioElement | null>(null);
   const [mode, setMode] = useState<'camera' | 'audio'>('camera');
   const [facing, setFacing] = useState<'front' | 'back'>('back');
   const [isMuted, setIsMuted] = useState<boolean>(false);
@@ -50,19 +49,14 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
 
   const syncVideoToLiveEdge = useCallback(() => {
     const el = videoRef.current;
-    if (el?.srcObject && el.paused) {
-      el.play().catch(() => {});
-    }
-
-    const audio = mediaElRef.current;
-    if (!audio) return;
+    if (!el) return;
     try {
-      if (audio.srcObject && audio.paused) {
-        audio.play().catch(() => {
-          if (!audio.muted) {
-            audio.muted = true;
+      if (el.srcObject && el.paused) {
+        el.play().catch(() => {
+          if (!el.muted) {
+            el.muted = true;
             setIsMuted(true);
-            audio.play().catch(() => {});
+            el.play().catch(() => {});
           }
         });
       }
@@ -122,9 +116,6 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
         });
       }
       el.srcObject = null;
-    }
-    if (mediaElRef.current) {
-      mediaElRef.current.srcObject = null;
     }
   }, [clearStallTimer, clearLensGuardTimer]);
 
@@ -283,7 +274,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
           typeof command.error === 'string' &&
           command.error.includes('Could not display the child approval prompt')
         ) {
-          setStatus('Connecting to child stream...');
+          setStatus('Child approval prompt could not be displayed. Waiting for the child device...');
           return;
         }
         isStoppedByParentRef.current = true;
@@ -350,7 +341,6 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
           }
 
           el.srcObject = stream;
-          el.muted = true;
           el.onloadedmetadata = syncVideoToLiveEdge;
           el.oncanplay = syncVideoToLiveEdge;
           el.onplaying = () => {
@@ -380,11 +370,6 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
             }
             syncVideoToLiveEdge();
           };
-          syncVideoToLiveEdge();
-        }
-        const audio = mediaElRef.current;
-        if (audio) {
-          audio.srcObject = stream;
           syncVideoToLiveEdge();
         }
       },
@@ -530,8 +515,8 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
   const handleToggleMute = () => {
     const nextMuted = !isMuted;
     setIsMuted(nextMuted);
-    if (mediaElRef.current) {
-      mediaElRef.current.muted = nextMuted;
+    if (videoRef.current) {
+      videoRef.current.muted = nextMuted;
     }
     syncVideoToLiveEdge();
   };
@@ -552,57 +537,44 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
       onClick={syncVideoToLiveEdge}
       className="fixed inset-0 bg-black/90 flex flex-col items-center justify-center z-50 p-4"
     >
-      <video
-        ref={videoRef}
-        autoPlay
-        playsInline
-        muted
-        className="hidden"
-      />
-      <audio ref={mediaElRef} autoPlay playsInline muted={isMuted} className="hidden" />
+      {/* Status Badge */}
+      <div
+        className={`absolute top-6 px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-2 border ${
+          isErrorOrStopped
+            ? 'bg-rose-500/20 border-rose-500/50 text-rose-300'
+            : isLiveActive
+            ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+            : 'bg-amber-500/20 border-amber-500/50 text-amber-200'
+        }`}
+      >
+        <span
+          className={`w-2 h-2 rounded-full animate-pulse ${
+            isErrorOrStopped ? 'bg-rose-400' : isLiveActive ? 'bg-emerald-400' : 'bg-amber-400'
+          }`}
+        />
+        <span>{status}</span>
+      </div>
 
-      <div className="w-full max-w-3xl rounded-2xl bg-white p-8 shadow-2xl sm:p-10">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-[0.2em] text-neutral-500">
-              KidGuard Live Stream
-            </p>
-            <h2 className="mt-2 text-2xl font-bold text-neutral-900">
-              {mode === 'audio' ? 'Live Audio Monitoring' : 'Live Camera Monitoring'}
-            </h2>
-            <p className="mt-1 text-sm text-neutral-500">
-              {device.deviceModelName || targetCode}
-            </p>
+      {/* Video / Audio Viewport */}
+      <div className="relative w-full max-w-3xl aspect-video bg-neutral-900 rounded-2xl overflow-hidden shadow-2xl border border-white/10 flex items-center justify-center">
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted={isMuted}
+          className={`w-full h-full object-contain transition-all duration-200 ${
+            mode === 'audio' ? 'opacity-0 absolute inset-0 pointer-events-none' : ''
+          } ${mode === 'camera' && lowLightBoost ? 'brightness-105 contrast-125 saturate-110' : ''}`}
+        />
+        {mode === 'audio' && (
+          <div className="flex flex-col items-center gap-3 text-center px-6">
+            <div className="w-20 h-20 rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400 animate-pulse">
+              <Mic className="w-9 h-9" />
+            </div>
+            <p className="text-white font-bold text-sm">Live Audio Monitoring</p>
+            <p className="text-neutral-400 text-xs">{device.deviceModelName || targetCode}</p>
           </div>
-          <div
-            className={`inline-flex shrink-0 items-center gap-2 rounded-full px-3 py-1.5 text-xs font-bold ${
-              isErrorOrStopped
-                ? 'bg-rose-50 text-rose-700'
-                : isLiveActive
-                ? 'bg-emerald-50 text-emerald-700'
-                : 'bg-amber-50 text-amber-700'
-            }`}
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                isErrorOrStopped
-                  ? 'bg-rose-500'
-                  : isLiveActive
-                  ? 'bg-emerald-500 animate-pulse'
-                  : 'bg-amber-500 animate-pulse'
-              }`}
-            />
-            {isErrorOrStopped ? 'ATTENTION' : isLiveActive ? 'LIVE' : 'CONNECTING'}
-          </div>
-        </div>
-        <div className="mt-8 h-1.5 w-full overflow-hidden rounded-full bg-emerald-100">
-          <div
-            className={`h-full rounded-full bg-emerald-500 transition-all ${
-              isLiveActive ? 'w-full' : 'w-1/3 animate-pulse'
-            }`}
-          />
-        </div>
-        <p className="mt-4 text-sm font-medium text-neutral-600">{status}</p>
+        )}
       </div>
 
       {/* Control Bar */}
