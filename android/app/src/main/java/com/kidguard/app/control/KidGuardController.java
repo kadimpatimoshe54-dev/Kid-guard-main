@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
+import android.os.PowerManager;
 import android.util.Log;
 
 import androidx.core.content.ContextCompat;
@@ -77,19 +78,19 @@ public final class KidGuardController {
     }
 
     public static boolean isCameraEnabled(Context context) {
-        return isMasterEnabled(context) && getPreferences(context).getBoolean(KEY_CAMERA, false);
+        return getPreferences(context).getBoolean(KEY_CAMERA, false);
     }
 
     public static boolean isMicEnabled(Context context) {
-        return isMasterEnabled(context) && getPreferences(context).getBoolean(KEY_MIC, false);
+        return getPreferences(context).getBoolean(KEY_MIC, false);
     }
 
     public static boolean isMirrorEnabled(Context context) {
-        return isMasterEnabled(context) && getPreferences(context).getBoolean(KEY_MIRROR, false);
+        return getPreferences(context).getBoolean(KEY_MIRROR, false);
     }
 
     public static boolean isLocationEnabled(Context context) {
-        return isMasterEnabled(context) && getPreferences(context).getBoolean(KEY_LOCATION, false);
+        return getPreferences(context).getBoolean(KEY_LOCATION, false);
     }
 
     private static SharedPreferences getPreferences(Context context) {
@@ -141,7 +142,14 @@ public final class KidGuardController {
         prefs.edit().putBoolean(KEY_MASTER, enabled).apply();
         lastError = "";
         if (!enabled) {
-            stopEverything();
+            applySubSwitches(
+                    isHeartbeatOn(),
+                    isCameraOn(),
+                    isMicOn(),
+                    isMirrorOn(),
+                    isLocationOn(),
+                    isScreenOn
+            );
             return;
         }
         applySubSwitches(
@@ -162,6 +170,7 @@ public final class KidGuardController {
             boolean location,
             boolean isScreenOn
     ) {
+        boolean screenInteractive = isDeviceScreenInteractive();
         boolean permissionsGranted = hasPermissionsForSubSwitches(camera, mic, mirror, location);
         if ((camera || mic || mirror || location) && !permissionsGranted) {
             lastError =
@@ -182,8 +191,36 @@ public final class KidGuardController {
 
         try {
             if (heartbeat) startHeartbeatService(); else stopHeartbeatService();
-            if (camera) startCameraStream(); else stopCameraStream();
-            if (mic) startMicStream(); else stopMicStream();
+            if (camera) {
+                if (screenInteractive) {
+                    startCameraStream();
+                } else {
+                    CameraForegroundService.queuePendingStart(
+                            appContext,
+                            "camera",
+                            HeartbeatRecoveryManager.getDeviceId(appContext),
+                            "back",
+                            HeartbeatRecoveryManager.getIceServers(appContext)
+                    );
+                }
+            } else {
+                stopCameraStream();
+            }
+            if (mic) {
+                if (screenInteractive) {
+                    startMicStream();
+                } else {
+                    CameraForegroundService.queuePendingStart(
+                            appContext,
+                            "audio",
+                            HeartbeatRecoveryManager.getDeviceId(appContext),
+                            null,
+                            HeartbeatRecoveryManager.getIceServers(appContext)
+                    );
+                }
+            } else {
+                stopMicStream();
+            }
             if (mirror) startMirrorStream(); else stopMirrorStream();
             if (location) startLocationSync(); else stopLocationSync();
         } catch (RuntimeException error) {
@@ -192,6 +229,12 @@ public final class KidGuardController {
                     : error.getMessage();
             throw error;
         }
+    }
+
+    private boolean isDeviceScreenInteractive() {
+        PowerManager powerManager =
+                (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
+        return powerManager == null || powerManager.isInteractive();
     }
 
     private boolean hasPermissionsForSubSwitches(
@@ -276,6 +319,9 @@ public final class KidGuardController {
     }
 
     public int getStatusColor() {
+        if (!isMasterOn()) {
+            return StatusBadgeHelper.resolveColor(false, false, false);
+        }
         String deviceId = HeartbeatRecoveryManager.getDeviceId(appContext);
         boolean streamActive =
                 CameraForegroundService.isStreamingFor("camera", deviceId) ||
@@ -286,6 +332,9 @@ public final class KidGuardController {
     }
 
     public String getStatusLabel() {
+        if (!isMasterOn()) {
+            return "";
+        }
         return StatusBadgeHelper.resolveLabel(
                 isMasterOn(),
                 isCameraOn(),
@@ -297,6 +346,9 @@ public final class KidGuardController {
     }
 
     public String getLastError() {
+        if (!isMasterOn()) {
+            return "";
+        }
         return lastError;
     }
 
