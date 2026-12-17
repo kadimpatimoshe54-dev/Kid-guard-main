@@ -35,7 +35,9 @@ public class RemoteCommandApprovalReceiver extends BroadcastReceiver {
 
         String action = intent.getAction();
         if (RemoteCommandApprovalNotification.ACTION_APPROVE.equals(action)) {
-            RemoteCommandApprovalNotification.setPermanentApproval(context, deviceId, true);
+            if (deviceId != null && !deviceId.trim().isEmpty()) {
+                RemoteCommandApprovalNotification.setPermanentApproval(context, deviceId, true);
+            }
             HeartbeatRecoveryManager.setRemoteCommandDecision(context, commandId, true);
         } else if (RemoteCommandApprovalNotification.ACTION_DECLINE.equals(action)) {
             HeartbeatRecoveryManager.setRemoteCommandDecision(context, commandId, false);
