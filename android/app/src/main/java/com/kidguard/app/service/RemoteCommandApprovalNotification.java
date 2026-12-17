@@ -33,10 +33,12 @@ public final class RemoteCommandApprovalNotification {
     private static final long REQUEST_TIMEOUT_MS = 5 * 60 * 1000L;
     private static final String PREFS_NAME = "remote_command_approval_prefs";
     private static final String KEY_PERMANENT_APPROVE = "permanent_approve_";
+    private static final int APPROVAL_NOTIFICATION_ID = 4109;
+    private static volatile String lastShownCommandId = null;
 
     private RemoteCommandApprovalNotification() {}
 
-    public static boolean show(
+    public static synchronized boolean show(
             Context context,
             String deviceId,
             String commandId,
@@ -67,6 +69,9 @@ public final class RemoteCommandApprovalNotification {
         if (manager == null) {
             Log.w(TAG, "Approval notification not posted because NotificationManager is unavailable.");
             return false;
+        }
+        if (normalizedCommandId.equals(lastShownCommandId)) {
+            return true;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
@@ -129,6 +134,7 @@ public final class RemoteCommandApprovalNotification {
 
         try {
             NotificationManagerCompat.from(context).notify(notificationId, notification.build());
+            lastShownCommandId = normalizedCommandId;
             return true;
         } catch (SecurityException error) {
             Log.w(TAG, "Approval notification could not be posted.", error);
@@ -158,7 +164,11 @@ public final class RemoteCommandApprovalNotification {
     }
 
     public static int notificationId(String commandId) {
-        return 1044 + (commandId.hashCode() & Integer.MAX_VALUE) % 1_000_000;
+        return APPROVAL_NOTIFICATION_ID;
+    }
+
+    public static synchronized void clearShownCommandId() {
+        lastShownCommandId = null;
     }
 
     private static PendingIntent actionPendingIntent(

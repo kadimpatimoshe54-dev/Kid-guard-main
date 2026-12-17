@@ -716,6 +716,7 @@ public final class HeartbeatRecoveryManager {
     public static void clearSessionCredentials(Context context) {
         if (context == null) return;
         sessionGeneration.incrementAndGet();
+        RemoteCommandApprovalNotification.clearShownCommandId();
         SharedPreferences.Editor editor = preferences(context).edit()
                 .putBoolean(RECOVERY_ENABLED_KEY, false)
                 .remove(RECOVERY_PAUSED_KEY);
