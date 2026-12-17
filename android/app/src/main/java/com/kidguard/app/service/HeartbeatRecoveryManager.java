@@ -122,7 +122,7 @@ public final class HeartbeatRecoveryManager {
         if (expectedCommandId != null &&
                 !expectedCommandId.trim().equals(cmdId)) return;
         String normalizedCommand = rawCmd.toUpperCase(Locale.US);
-        String dispatchError;
+        String dispatchError = null;
         if (isMediaStartCommand(normalizedCommand)) {
             String decision = getRemoteCommandDecision(context, cmdId);
             if ("declined".equals(decision)) {
@@ -142,10 +142,9 @@ public final class HeartbeatRecoveryManager {
                 } else {
                     return;
                 }
-            } else {
-                dispatchError = dispatchControlCommand(context, deviceId, normalizedCommand, control);
             }
-        } else {
+        }
+        if (dispatchError == null) {
             dispatchError = dispatchControlCommand(context, deviceId, normalizedCommand, control);
         }
 
