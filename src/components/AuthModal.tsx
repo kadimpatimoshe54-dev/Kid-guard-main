@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { X, Shield, Eye, EyeOff, Loader2, Sparkles } from 'lucide-react';
-import { auth, saveParentSession } from '../services/firebase';
-import { signInWithEmailAndPassword, createUserWithEmailAndPassword, sendEmailVerification, signOut } from 'firebase/auth';
+import { auth, saveParentSession, signInWithEmail, signUpWithEmail } from '../services/firebase';
+import { sendEmailVerification, signOut } from 'firebase/auth';
 
 interface AuthModalProps {
   onClose: () => void;
@@ -52,19 +52,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, onSuccess }) => {
     try {
       if (auth) {
         if (isRegistering) {
-          const cred = await createUserWithEmailAndPassword(auth, email, password);
-          await sendEmailVerification(cred.user);
+          const user = await signUpWithEmail(email, password);
+          await sendEmailVerification(user);
           await signOut(auth); // Sign out to prevent unverified access
           setMessage('Account created! Please check your email to verify your account before logging in.');
           setIsSubmitting(false);
           // Do not call onSuccess or onClose
         } else {
-          const cred = await signInWithEmailAndPassword(auth, email, password);
-          if (!cred.user.emailVerified) {
+          const user = await signInWithEmail(email, password);
+          if (!user.emailVerified) {
              await signOut(auth);
              throw new Error('Please verify your email address before logging in.');
           }
-          const userData = { uid: cred.user.uid, email: cred.user.email || email };
+          const userData = { uid: user.uid, email: user.email || email };
           saveParentSession(userData);
           onSuccess(userData);
           onClose();
