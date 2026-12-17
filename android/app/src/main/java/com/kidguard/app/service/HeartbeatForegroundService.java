@@ -227,8 +227,9 @@ public final class HeartbeatForegroundService extends Service {
     private void startForegroundWithNotification() {
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_kidguard)
-                .setContentTitle("KidGuard")
-                .setContentText("Background sync active")
+                .setContentTitle("Active")
+                .setContentText("ON")
+                .setStyle(null)
                 .setOngoing(true)
                 .setSilent(true)
                 .setOnlyAlertOnce(true)
