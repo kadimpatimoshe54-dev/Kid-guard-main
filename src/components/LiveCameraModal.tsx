@@ -43,7 +43,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
     }
   }, [mode]);
 
-  const targetCode = String(device.deviceId || device.pairingCode || '')
+  const targetCode = String(device.deviceId || device.pairingCode || device.childId || '')
     .trim()
     .toUpperCase();
 
@@ -270,6 +270,13 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
         ) {
           return;
         }
+        if (
+          typeof command.error === 'string' &&
+          command.error.includes('Could not display the child approval prompt')
+        ) {
+          setStatus('Child approval prompt could not be displayed. Waiting for the child device...');
+          return;
+        }
         isStoppedByParentRef.current = true;
         clearStallTimer();
         clearLensGuardTimer();
@@ -286,7 +293,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
       });
     }
 
-    startParentWebRTCSession(device.deviceId || device.pairingCode || '', parentUid, device.childId, {
+    startParentWebRTCSession(targetCode, parentUid, device.childId, {
       pairingCode: device.pairingCode,
       mode,
       cameraFacing: facingRef.current,

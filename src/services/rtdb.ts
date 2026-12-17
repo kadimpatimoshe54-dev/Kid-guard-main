@@ -385,9 +385,7 @@ const isWakeCommand = (command: string) =>
 
 const wakeChildDevice = async (deviceId: string, command: string, commandId: string) => {
   const endpointUrl = import.meta.env.VITE_WAKE_API_URL?.trim().replace(/\/+$/, "");
-  if (!endpointUrl) {
-    throw new Error("VITE_WAKE_API_URL must be configured to wake child devices.");
-  }
+  if (!endpointUrl) return;
   const user = await ensureAuthenticatedUser();
   const idToken = await user.getIdToken();
   const response = await fetch(`${endpointUrl}/wake`, {
@@ -430,7 +428,9 @@ export const sendCmd = async (
   const wakeCommand = String(extra.command ?? cmd);
   await pushData(deviceId, "control", payload, isCancelled);
   if (isWakeCommand(wakeCommand)) {
-    await wakeChildDevice(deviceId, wakeCommand, commandId);
+    void wakeChildDevice(deviceId, wakeCommand, commandId).catch((error: unknown) => {
+      console.warn("Child wake request failed; the RTDB command was still sent:", error);
+    });
   }
 };
 
