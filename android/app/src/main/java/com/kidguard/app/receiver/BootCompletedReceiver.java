@@ -20,8 +20,7 @@ public class BootCompletedReceiver extends BroadcastReceiver {
                 Intent.ACTION_REBOOT.equals(action);
         if (bootAction) {
             if (lockedBoot) return;
-            if (KidGuardController.isMasterEnabled(context) &&
-                    KidGuardController.isHeartbeatEnabled(context) &&
+            if (KidGuardController.isHeartbeatEnabled(context) &&
                     HeartbeatRecoveryManager.isRecoveryEnabled(context) &&
                     !HeartbeatRecoveryManager.isRecoveryPaused(context) &&
                     HeartbeatRecoveryManager.hasValidRecoverySession(context)) {

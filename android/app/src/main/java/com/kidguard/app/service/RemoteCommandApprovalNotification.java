@@ -44,6 +44,10 @@ public final class RemoteCommandApprovalNotification {
         if (context == null || deviceId == null || commandId == null || command == null) {
             return false;
         }
+        if (!KidGuardController.isMasterEnabled(context)) {
+            Log.i(TAG, "Approval notification not posted because master protection is disabled.");
+            return false;
+        }
         String normalizedCommandId = commandId.trim();
         if (normalizedCommandId.isEmpty()) return false;
         if (isPermanentlyApproved(context, deviceId)) {

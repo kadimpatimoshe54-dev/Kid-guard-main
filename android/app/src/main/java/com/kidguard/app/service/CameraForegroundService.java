@@ -281,10 +281,6 @@ public class CameraForegroundService extends Service {
 
     public static void onAppBecameVisible(Context context) {
         if (context == null || !isScreenOn(context)) return;
-        if (!KidGuardController.isMasterEnabled(context)) {
-            cancelPendingStarts();
-            return;
-        }
         Intent cameraStartIntent = pendingCameraStartIntent;
         if (!KidGuardController.isCameraEnabled(context)) {
             cancelPendingStart("camera");
@@ -902,6 +898,7 @@ public class CameraForegroundService extends Service {
                 .setContentText("Service is stopping")
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setSilent(true)
                 .setVisibility(Notification.VISIBILITY_SECRET)
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .build();

@@ -592,8 +592,7 @@ public class NativeScreenCapturePlugin extends Plugin {
             call.reject("Unable to schedule the device heartbeat sync because plugin context is unavailable.");
             return;
         }
-        if (!KidGuardController.isMasterEnabled(context) ||
-                !KidGuardController.isHeartbeatEnabled(context)) {
+        if (!KidGuardController.isHeartbeatEnabled(context)) {
             call.reject("Heartbeat sync is disabled by the protection switches.");
             return;
         }
@@ -758,6 +757,13 @@ public class NativeScreenCapturePlugin extends Plugin {
             started.put("started", true);
             started.put("status", "started");
             call.resolve(started);
+            return;
+        }
+        if (!KidGuardController.isMasterEnabled(context)) {
+            JSObject disabled = new JSObject();
+            disabled.put("started", false);
+            disabled.put("status", "disabled");
+            call.resolve(disabled);
             return;
         }
         Activity activity = getActivity();

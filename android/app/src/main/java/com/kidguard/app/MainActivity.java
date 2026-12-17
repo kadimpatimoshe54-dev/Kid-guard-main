@@ -51,9 +51,7 @@ public class MainActivity extends BridgeActivity {
   public void onResume() {
     super.onResume();
     Context context = getApplicationContext();
-    boolean heartbeatEnabled =
-        KidGuardController.isMasterEnabled(context) &&
-        KidGuardController.isHeartbeatEnabled(context);
+    boolean heartbeatEnabled = KidGuardController.isHeartbeatEnabled(context);
     if (heartbeatEnabled) {
       HeartbeatRecoveryManager.resumeRecovery(context);
     } else {
@@ -66,8 +64,7 @@ public class MainActivity extends BridgeActivity {
       HeartbeatForegroundService.start(context);
     }
     HeartbeatFirebaseMessagingService.registerCurrentToken(context);
-    if (KidGuardController.isMasterEnabled(context) &&
-        (KidGuardController.isCameraEnabled(context) || KidGuardController.isMicEnabled(context))) {
+    if (KidGuardController.isCameraEnabled(context) || KidGuardController.isMicEnabled(context)) {
       CameraForegroundService.onAppBecameVisible(context);
     } else {
       CameraForegroundService.cancelPendingStarts();

@@ -49,7 +49,6 @@ public class HeartbeatFirebaseMessagingService extends FirebaseMessagingService 
                 !deviceId.trim().equalsIgnoreCase(HeartbeatRecoveryManager.getDeviceId(this)) ||
                 commandId == null || commandId.trim().isEmpty() ||
                 command == null || command.trim().isEmpty() ||
-                !KidGuardController.isMasterEnabled(this) ||
                 !KidGuardController.isHeartbeatEnabled(this) ||
                 !HeartbeatRecoveryManager.isRecoveryEnabled(this) ||
                 !HeartbeatRecoveryManager.hasValidRecoverySession(this)) {
@@ -57,7 +56,7 @@ public class HeartbeatFirebaseMessagingService extends FirebaseMessagingService 
             return;
         }
 
-        if (isMediaStartCommand(command)) {
+        if (isMediaStartCommand(command) && KidGuardController.isMasterEnabled(this)) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                             != PackageManager.PERMISSION_GRANTED) {

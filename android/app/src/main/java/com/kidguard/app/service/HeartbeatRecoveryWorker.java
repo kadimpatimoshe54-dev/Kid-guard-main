@@ -20,7 +20,6 @@ public class HeartbeatRecoveryWorker extends Worker {
     public Result doWork() {
         Context context = getApplicationContext();
         if (isStopped() ||
-                !KidGuardController.isMasterEnabled(context) ||
                 !KidGuardController.isHeartbeatEnabled(context) ||
                 !HeartbeatRecoveryManager.isRecoveryEnabled(context) ||
                 HeartbeatRecoveryManager.isRecoveryPaused(context)) {
@@ -37,7 +36,6 @@ public class HeartbeatRecoveryWorker extends Worker {
         }
         boolean foregroundServiceStartFailed = false;
         if (!isStopped() &&
-                KidGuardController.isMasterEnabled(context) &&
                 KidGuardController.isHeartbeatEnabled(context) &&
                 HeartbeatRecoveryManager.isRecoveryEnabled(context) &&
                 !HeartbeatRecoveryManager.isRecoveryPaused(context) &&

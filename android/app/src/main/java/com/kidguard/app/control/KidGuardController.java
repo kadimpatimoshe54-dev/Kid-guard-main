@@ -171,7 +171,7 @@ public final class KidGuardController {
             boolean isScreenOn
     ) {
         boolean screenInteractive = isDeviceScreenInteractive();
-        boolean permissionsGranted = hasPermissionsForSubSwitches(camera, mic, mirror, location);
+        boolean permissionsGranted = hasPermissionsForSubSwitches(camera, mic, location);
         if ((camera || mic || mirror || location) && !permissionsGranted) {
             lastError =
                     "Grant the permissions required by enabled services.";
@@ -240,7 +240,6 @@ public final class KidGuardController {
     private boolean hasPermissionsForSubSwitches(
             boolean camera,
             boolean mic,
-            boolean mirror,
             boolean location
     ) {
         if (camera && ContextCompat.checkSelfPermission(
@@ -266,13 +265,7 @@ public final class KidGuardController {
                 ) != PackageManager.PERMISSION_GRANTED)) {
             return false;
         }
-        boolean mirrorOnly = mirror && !camera && !mic && !location;
-        return mirrorOnly ||
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                ContextCompat.checkSelfPermission(
-                        appContext,
-                        Manifest.permission.POST_NOTIFICATIONS
-                ) == PackageManager.PERMISSION_GRANTED;
+        return true;
     }
 
     public synchronized void stopEverything() {
@@ -297,6 +290,9 @@ public final class KidGuardController {
                 return;
             }
             projectionConsentPending = false;
+            if (!isMasterOn()) {
+                return;
+            }
             if (resultCode != Activity.RESULT_OK || resultData == null) {
                 prefs.edit().putBoolean(KEY_MIRROR, false).apply();
                 lastError = "Screen-sharing permission was not granted.";
@@ -415,6 +411,9 @@ public final class KidGuardController {
     private void startMirrorStream() {
         if (MediaProjectionForegroundService.isCaptureActiveFor(
                 HeartbeatRecoveryManager.getDeviceId(appContext))) {
+            return;
+        }
+        if (!isMasterOn()) {
             return;
         }
         if (projectionConsentRequester == null) {
