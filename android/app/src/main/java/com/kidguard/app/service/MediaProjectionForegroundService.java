@@ -51,7 +51,7 @@ public class MediaProjectionForegroundService extends Service {
     public static final String EXTRA_TIMESTAMP = "timestamp";
 
     private static final String TAG = "KidGuardScreenCapture";
-    private static final String CHANNEL_ID = "screen_capture";
+    private static final String CHANNEL_ID = "screen_capture_quiet_v3";
     private static final int NOTIFICATION_ID = 4102;
     private static final long FRAME_INTERVAL_MS = 1000;
     private static final long COMMAND_POLL_INTERVAL_MS = 2000;
@@ -560,7 +560,7 @@ public class MediaProjectionForegroundService extends Service {
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
                 "Screen sharing",
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_MIN
         );
         channel.setDescription("Shows when KidGuard screen sharing is active.");
         channel.setSound(null, null);
@@ -597,7 +597,7 @@ public class MediaProjectionForegroundService extends Service {
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
                 .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .addAction(0, "Stop sharing", stopPendingIntent)
                 .build();

@@ -35,7 +35,7 @@ public final class HeartbeatForegroundService extends Service {
     public static final String EXTRA_COMMAND = "command";
 
     private static final String TAG = "HeartbeatForegroundService";
-    private static final String CHANNEL_ID = "kidguard_heartbeat_quiet_v2";
+    private static final String CHANNEL_ID = "kidguard_heartbeat_quiet_v3";
     private static final int NOTIFICATION_ID = 1044;
     private static final long HEARTBEAT_INTERVAL_MS = 15_000L;
     private static volatile boolean foregroundActive;
@@ -234,7 +234,7 @@ public final class HeartbeatForegroundService extends Service {
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
                 .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .build();
 
@@ -263,7 +263,7 @@ public final class HeartbeatForegroundService extends Service {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
                     "KidGuard Background Sync",
-                    NotificationManager.IMPORTANCE_LOW
+                    NotificationManager.IMPORTANCE_MIN
             );
             channel.setSound(null, null);
             channel.enableVibration(false);

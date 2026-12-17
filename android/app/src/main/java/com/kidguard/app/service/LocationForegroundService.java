@@ -35,7 +35,7 @@ public class LocationForegroundService extends Service implements LocationListen
     public static final String ACTION_SYNC = "com.kidguard.app.location.SYNC";
 
     private static final String TAG = "KidGuardLocation";
-    private static final String CHANNEL_ID = "kidguard_location";
+    private static final String CHANNEL_ID = "kidguard_location_quiet_v3";
     private static final int NOTIFICATION_ID = 1043;
     private static final long UPDATE_TIMEOUT_MS = 15_000L;
 
@@ -232,7 +232,7 @@ public class LocationForegroundService extends Service implements LocationListen
                 NotificationChannel channel = new NotificationChannel(
                         CHANNEL_ID,
                         "KidGuard Location",
-                        NotificationManager.IMPORTANCE_LOW
+                        NotificationManager.IMPORTANCE_MIN
                 );
                 channel.setSound(null, null);
                 channel.enableVibration(false);
@@ -253,7 +253,7 @@ public class LocationForegroundService extends Service implements LocationListen
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
                 .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .build();
     }
