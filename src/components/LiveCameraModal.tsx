@@ -47,7 +47,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
     .trim()
     .toUpperCase();
 
-  const syncVideoToLiveEdge = useCallback(() => {
+  const syncMediaPlayback = useCallback(() => {
     const el = videoRef.current;
     if (!el) return;
     try {
@@ -245,7 +245,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
             return;
           }
           streamStartedRef.current = true;
-          syncVideoToLiveEdge();
+          syncMediaPlayback();
           const switchingLens = isSwitchingLensRef.current;
           setStatus((prev) =>
             switchingLens ||
@@ -334,15 +334,15 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
           }
 
           el.srcObject = stream;
-          el.onloadedmetadata = syncVideoToLiveEdge;
-          el.oncanplay = syncVideoToLiveEdge;
+          el.onloadedmetadata = syncMediaPlayback;
+          el.oncanplay = syncMediaPlayback;
           el.onplaying = () => {
             clearStallTimer();
             clearLensGuardTimer();
             reconnectAttemptsRef.current = 0;
             isSwitchingLensRef.current = false;
             setIsSwitchingLens(false);
-            syncVideoToLiveEdge();
+            syncMediaPlayback();
             if (isMounted && !isStoppedByParentRef.current) {
               setStatus(mode === 'audio' ? 'Live Audio Active' : 'Live Camera Active');
             }
@@ -361,9 +361,9 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
             if (isMounted && !isStoppedByParentRef.current) {
               setStatus('Buffering stream...');
             }
-            syncVideoToLiveEdge();
+            syncMediaPlayback();
           };
-          syncVideoToLiveEdge();
+          syncMediaPlayback();
         }
       },
       onStatusChange: (msg) => {
@@ -428,7 +428,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
     mode,
     targetCode,
     retryTick,
-    syncVideoToLiveEdge,
+    syncMediaPlayback,
     clearStallTimer,
     clearLensGuardTimer,
     teardownSession,
@@ -494,7 +494,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
       } else {
         throw new Error('No device pairing code available');
       }
-      syncVideoToLiveEdge();
+      syncMediaPlayback();
     } catch (error) {
       clearLensGuardTimer();
       isSwitchingLensRef.current = false;
@@ -511,7 +511,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
     if (videoRef.current) {
       videoRef.current.muted = nextMuted;
     }
-    syncVideoToLiveEdge();
+    syncMediaPlayback();
   };
 
   const handleClose = () => {
@@ -527,29 +527,47 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
 
   return (
     <div
-      onClick={syncVideoToLiveEdge}
-      className="fixed inset-0 bg-black/90 flex flex-col items-center justify-center z-50 p-4"
+      onClick={syncMediaPlayback}
+      className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[94%] max-w-2xl pointer-events-auto flex flex-col items-center gap-2.5"
     >
-      {/* Status Badge */}
-      <div
-        className={`absolute top-6 px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-2 border ${
-          isErrorOrStopped
-            ? 'bg-rose-500/20 border-rose-500/50 text-rose-300'
-            : isLiveActive
-            ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-            : 'bg-amber-500/20 border-amber-500/50 text-amber-200'
-        }`}
-      >
-        <span
-          className={`w-2 h-2 rounded-full animate-pulse ${
-            isErrorOrStopped ? 'bg-rose-400' : isLiveActive ? 'bg-emerald-400' : 'bg-amber-400'
+      {/* Top White Status Banner + Green Line Indicator */}
+      <div className="w-full bg-white text-neutral-900 rounded-2xl shadow-xl overflow-hidden border border-neutral-200">
+        <div
+          className={`h-1.5 w-full transition-colors duration-200 ${
+            isErrorOrStopped ? 'bg-rose-500' : isLiveActive ? 'bg-emerald-500' : 'bg-emerald-400'
           }`}
         />
-        <span>{status}</span>
+        <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-left">
+            <p className="text-[10px] font-bold tracking-wider uppercase text-neutral-500">
+              KIDGUARD LIVE STREAM
+            </p>
+            <p className="text-neutral-900 font-bold text-sm leading-tight">
+              {mode === 'audio' ? 'Live Audio Monitoring' : 'Live Camera Monitoring'}
+            </p>
+            <p className="text-neutral-600 text-xs">
+              {device.deviceModelName || targetCode} • {status}
+            </p>
+          </div>
+
+          <div
+            className={`px-3 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 border ${
+              isErrorOrStopped
+                ? 'bg-rose-50 border-rose-300 text-rose-700'
+                : 'bg-emerald-50 border-emerald-400 text-emerald-800'
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                isErrorOrStopped ? 'bg-rose-500' : 'bg-emerald-500 animate-pulse'
+              }`}
+            />
+            <span>{isErrorOrStopped ? 'ERROR' : isLiveActive ? 'LIVE' : 'CONNECTING'}</span>
+          </div>
+        </div>
       </div>
 
-      {/* Video / Audio Viewport */}
-      <div className="relative w-full max-w-3xl aspect-video bg-neutral-900 rounded-2xl overflow-hidden shadow-2xl border border-white/10 flex items-center justify-center">
+      <div className="relative w-full aspect-video bg-neutral-900 rounded-2xl overflow-hidden shadow-2xl border border-white/10 flex items-center justify-center">
         <video
           ref={videoRef}
           autoPlay
@@ -570,8 +588,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
         )}
       </div>
 
-      {/* Control Bar */}
-      <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+      <div className="w-full bg-neutral-900/95 backdrop-blur-sm rounded-xl p-2 flex flex-wrap items-center justify-center gap-2 shadow-lg border border-white/10">
         {isErrorOrStopped && (
           <button
             type="button"
@@ -579,10 +596,10 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
               reconnectAttemptsRef.current = 0;
               setRetryTick((tick) => tick + 1);
             }}
-            className="flex items-center gap-2 px-4 py-2.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 rounded-xl text-xs font-bold border border-amber-400/40"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 rounded-lg text-xs font-bold border border-amber-400/40"
           >
-            <RefreshCw className="w-4 h-4" />
-            Retry Connection
+            <RefreshCw className="w-3.5 h-3.5" />
+            Retry
           </button>
         )}
         <button
@@ -592,13 +609,13 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
             setMode('camera');
             setRetryTick((t) => t + 1);
           }}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border transition-all ${
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${
             mode === 'camera'
               ? 'bg-emerald-600 border-emerald-500 text-white'
               : 'bg-white/10 hover:bg-white/20 text-white border-white/10'
           }`}
         >
-          <Video className="w-4 h-4" />
+          <Video className="w-3.5 h-3.5" />
           <span>Live Camera</span>
         </button>
 
@@ -609,13 +626,13 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
             setMode('audio');
             setRetryTick((t) => t + 1);
           }}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border transition-all ${
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${
             mode === 'audio'
               ? 'bg-emerald-600 border-emerald-500 text-white'
               : 'bg-white/10 hover:bg-white/20 text-white border-white/10'
           }`}
         >
-          <Mic className="w-4 h-4" />
+          <Mic className="w-3.5 h-3.5" />
           <span>Live Mic</span>
         </button>
 
@@ -624,9 +641,9 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
             type="button"
             disabled={isSwitchingLens}
             onClick={handleSwitchLens}
-            className="flex items-center gap-2 px-4 py-2.5 bg-white/10 hover:bg-white/20 disabled:opacity-50 text-white rounded-xl transition-all text-xs font-bold border border-white/10"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-white/10 hover:bg-white/20 disabled:opacity-50 text-white rounded-lg transition-all text-xs font-bold border border-white/10"
           >
-            <RefreshCw className={`w-4 h-4 ${isSwitchingLens ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${isSwitchingLens ? 'animate-spin' : ''}`} />
             <span>Switch Lens ({facing})</span>
           </button>
         )}
@@ -635,13 +652,13 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
           <button
             type="button"
             onClick={() => setLowLightBoost((prev) => !prev)}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border transition-all ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${
               lowLightBoost
                 ? 'bg-amber-500/25 border-amber-400/60 text-amber-200'
                 : 'bg-white/10 hover:bg-white/20 text-white border-white/10'
             }`}
           >
-            <Sun className="w-4 h-4" />
+            <Sun className="w-3.5 h-3.5" />
             <span>{lowLightBoost ? 'Low-Light: ON' : 'Low-Light'}</span>
           </button>
         )}
@@ -649,12 +666,12 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
         <button
           type="button"
           onClick={handleToggleMute}
-          className="flex items-center gap-2 px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white rounded-xl transition-all text-xs font-bold border border-white/10"
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg transition-all text-xs font-bold border border-white/10"
         >
           {isMuted ? (
-            <VolumeX className="w-4 h-4 text-rose-400" />
+            <VolumeX className="w-3.5 h-3.5 text-rose-400" />
           ) : (
-            <Volume2 className="w-4 h-4 text-emerald-400" />
+            <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
           )}
           <span>{isMuted ? 'Unmute' : 'Mute'}</span>
         </button>
@@ -662,7 +679,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
         <button
           type="button"
           onClick={handleClose}
-          className="px-6 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl transition-all text-xs font-bold shadow-lg shadow-rose-900/20"
+          className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg transition-all text-xs font-bold"
         >
           Stop Stream
         </button>
