@@ -79,6 +79,11 @@
             android:enabled="true"
             android:exported="false" />
 
+        <receiver
+            android:name=".receiver.HeartbeatWakeupReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- 2. Accessibility Service for App Blocker & Web Filtering -->
         <service
             android:name=".service.KidGuardAccessibilityService"

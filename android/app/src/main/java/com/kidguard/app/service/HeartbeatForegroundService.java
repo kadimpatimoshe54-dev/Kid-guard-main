@@ -52,12 +52,14 @@ public final class HeartbeatForegroundService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        foregroundActive = false;
         createNotificationChannel();
         executor = Executors.newSingleThreadExecutor();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        boolean wasForegroundActive = foregroundActive;
         try {
             startForegroundWithNotification();
         } catch (RuntimeException error) {
@@ -116,7 +118,12 @@ public final class HeartbeatForegroundService extends Service {
             }
         }
 
-        scheduleHeartbeat(0);
+        ensureRecoveryScheduled();
+        scheduleHeartbeat(
+                wasForegroundActive && pendingCommandIds.isEmpty()
+                        ? HEARTBEAT_INTERVAL_MS
+                        : 0
+        );
         return START_STICKY;
     }
 
@@ -192,6 +199,7 @@ public final class HeartbeatForegroundService extends Service {
                 try {
                     if (!HeartbeatRecoveryManager.runOneShotSync(this, commandId)) {
                         Log.w(TAG, "Heartbeat sync failed; recovery work remains scheduled.");
+                        ensureRecoveryScheduled();
                     } else if (!stopRequested && HeartbeatRecoveryManager.isRecoveryEnabled(this)) {
                         CameraForegroundService.onHeartbeat(this, null);
                     }
