@@ -217,7 +217,6 @@ export const startHeartbeat = (deviceId: string) => {
     const beat = async () => {
       if (cancelled) return;
       const now = Date.now();
-      let pendingParentDisconnectRefs: ReturnType<typeof pathRef>[] = [];
       try {
         registerDisconnect(pathRef(id, "presence/online"));
         registerDisconnect(pathRef(id, "online"));
@@ -226,6 +225,23 @@ export const startHeartbeat = (deviceId: string) => {
         const rawParentUid = deviceSnap.child("parentUid").val();
         const parentUid =
           typeof rawParentUid === "string" && rawParentUid ? rawParentUid : null;
+        if (registeredParentUid && registeredParentUid !== parentUid) {
+          const staleParentPath = `parents/${registeredParentUid}/children/${id}`;
+          const staleRefs = [
+            ref(db, `${staleParentPath}/presence/online`),
+            ref(db, `${staleParentPath}/online`),
+          ];
+          await Promise.all(staleRefs.map(async (heartbeatRef) => {
+            const key = heartbeatRef.toString();
+            const setup = disconnectSetupPromises.get(key);
+            if (setup) await setup;
+            await onDisconnect(heartbeatRef).cancel();
+            disconnectSetupPromises.delete(key);
+          }));
+          const stalePaths = new Set(staleRefs.map((heartbeatRef) => heartbeatRef.toString()));
+          onRefs = onRefs.filter((heartbeatRef) => !stalePaths.has(heartbeatRef.toString()));
+          registeredParentUid = "";
+        }
         let childRef: ReturnType<typeof ref> | undefined;
         if (parentUid) {
           childRef = ref(db, `parents/${parentUid}/children/${id}`);
@@ -234,12 +250,12 @@ export const startHeartbeat = (deviceId: string) => {
           const childPresenceRef = ref(db, `parents/${parentUid}/children/${id}/presence/online`);
           const childOnlineRef = ref(db, `parents/${parentUid}/children/${id}/online`);
           onRefs.push(childPresenceRef, childOnlineRef);
-          pendingParentDisconnectRefs = [childPresenceRef, childOnlineRef];
           registerDisconnect(childPresenceRef);
           registerDisconnect(childOnlineRef);
         }
         await Promise.all(disconnectSetupPromises.values());
         if (cancelled) return;
+        if (childRef && parentUid) registeredParentUid = parentUid;
 
         const heartbeat = {
           online: true,
@@ -256,15 +272,7 @@ export const startHeartbeat = (deviceId: string) => {
             updates[`parents/${parentUid}/children/${id}/${key}`] = value;
           }
         });
-        try {
-          await update(ref(db), updates);
-        } catch (error) {
-          pendingParentDisconnectRefs.forEach((heartbeatRef) => {
-            disconnectSetupPromises.delete(heartbeatRef.toString());
-          });
-          throw error;
-        }
-        if (childRef && parentUid) registeredParentUid = parentUid;
+        await update(ref(db), updates);
       } catch (error) {
         console.error("RTDB heartbeat failed:", error);
       }

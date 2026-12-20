@@ -322,7 +322,18 @@ export const getOrCreateChildPairingCode = async (
   if (stableRecord.childUid && stableRecord.childUid !== user.uid) {
     throw new Error("This device ID is already bound to another child account.");
   }
-  if (stableRecord.parentUid) return null;
+  if (
+    stableRecord.parentUid &&
+    stableRecord.isPaired !== false &&
+    stableRecord.status !== "unpaired"
+  ) {
+    const parentChildSnap = await get(
+      ref(db, `parents/${stableRecord.parentUid}/children/${stableDeviceId}`)
+    );
+    if (parentChildSnap.exists()) {
+      return null;
+    }
+  }
 
   const pendingQuery = query(
     ref(db, "pending_binds"),
@@ -331,9 +342,6 @@ export const getOrCreateChildPairingCode = async (
   );
   const pendingRecords = (await get(pendingQuery)).val() || {};
   const entries = Object.entries(pendingRecords) as [string, any][];
-  if (entries.some(([, record]) => record?.status === "paired" && record?.parentUid)) {
-    return null;
-  }
 
   const existing = entries.find(([code, record]) =>
     /^FG-[A-Z0-9]{6}$/.test(code) &&
@@ -464,11 +472,11 @@ export const pairChildDevice = async (parentUid: string, code: string, customMod
     [`devices/${deviceId}/ts`]: now,
   });
 
-  await Promise.allSettled([
-    remove(ref(db, `pairings/${c}`)),
-    remove(ref(db, `devices/${c}`)),
-    remove(ref(db, `user_pairing_codes/${childUid}`)),
-    remove(ref(db, `devices/${deviceId}/pairingCode`)),
+  await Promise.all([
+    remove(ref(db, `pairings/${c}`)).catch(() => {}),
+    remove(ref(db, `devices/${c}`)).catch(() => {}),
+    remove(ref(db, `user_pairing_codes/${childUid}`)).catch(() => {}),
+    remove(ref(db, `devices/${deviceId}/pairingCode`)).catch(() => {}),
   ]);
   await remove(ref(db, `pending_binds/${c}`));
 
@@ -502,6 +510,20 @@ export const deleteChildDevice = async (
   if (!deviceId) return false;
   const updates: Record<string, null | string | boolean> = {};
 
+  const pendingQueries = [
+    query(ref(db, "pending_binds"), orderByChild("parentUid"), equalTo(uid)),
+    query(ref(db, "pending_binds"), orderByChild("deviceId"), equalTo(norm(deviceId))),
+  ];
+  const pendingSnaps = await Promise.all(pendingQueries.map((pendingQuery) => get(pendingQuery)));
+  for (const pendingSnap of pendingSnaps) {
+    const pendingRecords = (pendingSnap.val() || {}) as Record<string, any>;
+    for (const [code, record] of Object.entries(pendingRecords)) {
+      if (norm(record?.deviceId || "") === norm(deviceId)) {
+        updates[`pending_binds/${code}`] = null;
+      }
+    }
+  }
+
   updates[`parents/${uid}/children/${deviceId}`] = null;
   updates[`devices/${deviceId}/parentUid`] = null;
   updates[`devices/${deviceId}/pairingCode`] = null;
@@ -518,6 +540,26 @@ export const handleResetConsoleData = async (parentUid: string) => {
   const childrenSnap = await get(ref(db, `parents/${parentUid}/children`));
   const children = (childrenSnap.val() || {}) as Record<string, any>;
   const updates: Record<string, null | string | boolean> = {};
+
+  const deviceIdsToClear = new Set(
+    Object.entries(children).map(([key, device]) => norm(device?.deviceId || key))
+  );
+  const pendingQueries = [
+    query(ref(db, "pending_binds"), orderByChild("parentUid"), equalTo(parentUid)),
+    ...Array.from(deviceIdsToClear, (deviceId) =>
+      query(ref(db, "pending_binds"), orderByChild("deviceId"), equalTo(deviceId))
+    ),
+  ];
+  const pendingSnaps = await Promise.all(pendingQueries.map((pendingQuery) => get(pendingQuery)));
+  for (const pendingSnap of pendingSnaps) {
+    const pendingRecords = (pendingSnap.val() || {}) as Record<string, any>;
+    for (const [code, record] of Object.entries(pendingRecords)) {
+      const recDeviceId = norm(record?.deviceId || "");
+      if (record?.parentUid === parentUid || deviceIdsToClear.has(recDeviceId)) {
+        updates[`pending_binds/${code}`] = null;
+      }
+    }
+  }
 
   for (const [key, device] of Object.entries(children)) {
     const deviceId = norm(device?.deviceId || key);

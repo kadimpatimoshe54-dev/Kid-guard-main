@@ -53,7 +53,8 @@ import {
   isDeviceLive,
   sendEmailVerification,
   detectDeviceName,
-  syncDeviceName
+  syncDeviceName,
+  getOrCreateChildPairingCode
 } from './services/firebase';
 import { getPeerConfiguration, startChildWebRTCSession, startChildScreenShareSession } from './services/webrtc';
 import {
@@ -628,6 +629,11 @@ const AppContent: React.FC = () => {
   const deviceModel = detectedDeviceName;
   const [childHardwareId, setChildHardwareId] = useState<string>('');
   const [childParentUid, setChildParentUid] = useState<string>('');
+  const [childPairingCode, setChildPairingCode] = useState<string | null>(null);
+  const [childPairingError, setChildPairingError] = useState<string | null>(null);
+  const [childPairingRetry, setChildPairingRetry] = useState(0);
+  const [isPairingCheckDone, setIsPairingCheckDone] = useState(false);
+  const pairingStateReadyRef = useRef(false);
   const childSessionOwnerUidRef = useRef<string | null>(null);
   const lastTelemetryPushRef = useRef<number>(0);
   const childSessionStoppedRef = useRef(false);
@@ -802,6 +808,8 @@ const AppContent: React.FC = () => {
   useEffect(() => {
     if (selectedRole !== 'child' || !database || !currentUser || !childHardwareId) return;
     let active = true;
+    pairingStateReadyRef.current = false;
+    setIsPairingCheckDone(false);
     const restorePairingState = async () => {
       const deviceSnap = await get(ref(database, `devices/${childHardwareId}`));
       const device = deviceSnap.val();
@@ -827,6 +835,11 @@ const AppContent: React.FC = () => {
     };
     void restorePairingState().catch((error: unknown) => {
       console.error('[KidGuard] Failed to restore child pairing state:', error);
+    }).finally(() => {
+      if (active) {
+        pairingStateReadyRef.current = true;
+        setIsPairingCheckDone(true);
+      }
     });
     const unsubscribe = onValue(ref(database, `devices/${childHardwareId}/parentUid`), (snap) => {
       const parentUid = typeof snap.val() === 'string' ? snap.val() : '';
@@ -844,6 +857,43 @@ const AppContent: React.FC = () => {
       unsubscribe();
     };
   }, [selectedRole, currentUser?.uid, childHardwareId]);
+
+  useEffect(() => {
+    if (
+      selectedRole !== 'child' ||
+      !currentUser ||
+      !childHardwareId ||
+      !isPairingCheckDone ||
+      !pairingStateReadyRef.current
+    ) return;
+    if (childParentUid) {
+      setChildPairingCode(null);
+      setChildPairingError(null);
+      return;
+    }
+
+    let active = true;
+    setChildPairingCode(null);
+    setChildPairingError(null);
+    getOrCreateChildPairingCode(currentUser.uid, childHardwareId, deviceModel)
+      .then((code) => {
+        if (active) setChildPairingCode(code || null);
+      })
+      .catch((error: unknown) => {
+        console.error('[KidGuard] Failed to fetch child pairing code:', error);
+        if (!active) return;
+        const message = error instanceof Error ? error.message : String(error);
+        setChildPairingError(
+          /permission.?denied/i.test(message)
+            ? 'Firebase denied access to the pairing data. Verify that the Realtime Database rules are deployed to this project.'
+            : `Unable to load the binding code. ${message}`
+        );
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedRole, currentUser?.uid, childHardwareId, childParentUid, deviceModel, childPairingRetry, isPairingCheckDone]);
 
   useEffect(() => {
     if (selectedRole !== 'child' || !navigator.wakeLock) return;
@@ -2711,6 +2761,34 @@ const AppContent: React.FC = () => {
               <span className="text-white/70">{location.address}</span>
             </div>
           </div>
+
+          {!childParentUid && childPairingCode && (
+            <div className="bg-white rounded-3xl p-6 border-2 border-[#0A9B70] text-center shadow-md space-y-2">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-[#71807B]">
+                Parent Binding Code
+              </p>
+              <p className="text-3xl sm:text-4xl font-black tracking-[0.22em] text-[#0A9B70]">
+                {childPairingCode}
+              </p>
+              <p className="text-xs text-[#71807B]">
+                Parent Console లో ఈ కోడ్ ఎంటర్ చేసి Pair చేయండి. Link అయ్యాక ఇది ఆటోమేటిక్‌గా దాగిపోతుంది.
+              </p>
+            </div>
+          )}
+
+          {!childParentUid && childPairingError && (
+            <div className="bg-red-50 rounded-3xl p-5 border border-red-200 text-center space-y-3">
+              <p className="text-sm font-bold text-red-800">Binding code unavailable</p>
+              <p className="text-xs text-red-700">{childPairingError}</p>
+              <button
+                type="button"
+                onClick={() => setChildPairingRetry((attempt) => attempt + 1)}
+                className="px-4 py-2 rounded-xl bg-white border border-red-300 text-sm font-bold text-red-800 hover:bg-red-100"
+              >
+                Retry
+              </button>
+            </div>
+          )}
 
           {Capacitor.getPlatform() === 'android' &&
             Capacitor.isPluginAvailable('NativeScreenCapture') && (

@@ -38,7 +38,7 @@
     "user_pairing_codes": {
       "$uid": {
         ".read": "auth != null && auth.uid == $uid",
-        ".write": "auth != null && (auth.uid == $uid || (!newData.exists() && data.isString() && auth.uid == root.child('pending_binds').child(data.val()).child('parentUid').val() && root.child('pending_binds').child(data.val()).child('childUid').val() == $uid))",
+        ".write": "auth != null && auth.uid == $uid",
         ".validate": "!newData.exists() || (newData.isString() && newData.val().matches(/^FG-[A-Z0-9]{6}$/) && root.child('pending_binds').child(newData.val()).child('childUid').val() == auth.uid && root.child('pending_binds').child(newData.val()).child('status').val() == 'pending_bind')"
       }
     },

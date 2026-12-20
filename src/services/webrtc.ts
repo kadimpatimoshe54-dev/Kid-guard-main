@@ -124,7 +124,7 @@ export const fetchCombinedIceServers = async (): Promise<RTCIceServer[]> => {
       iceServersRequest = null;
     }
   })();
-  return FALLBACK_ICE_SERVERS;
+  return iceServersRequest;
 };
 
 export const getPeerConfiguration = async (): Promise<RTCConfiguration> => {
