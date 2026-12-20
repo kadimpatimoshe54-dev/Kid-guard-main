@@ -74,7 +74,7 @@ final class FirebaseRtdbRestClient {
         this.readTimeoutMs = readTimeoutMs;
     }
 
-    void clearCredentials() {
+    synchronized void clearCredentials() {
         refreshToken = "";
         idToken = null;
         idTokenExpiresAt = 0;
@@ -178,7 +178,7 @@ final class FirebaseRtdbRestClient {
                     : connection.getErrorStream();
             String response = readFully(input);
             if (status < 200 || status >= 300) {
-                throw new HttpStatusException(status);
+                throw new HttpStatusException(status, response);
             }
             return response;
         } finally {
@@ -186,7 +186,7 @@ final class FirebaseRtdbRestClient {
         }
     }
 
-    private String getIdToken() throws IOException {
+    private synchronized String getIdToken() throws IOException {
         if (idToken != null && System.currentTimeMillis() < idTokenExpiresAt - 60_000) {
             return idToken;
         }
@@ -227,7 +227,7 @@ final class FirebaseRtdbRestClient {
                 throw new IOException("Native streaming requires an Email & Password Firebase session.");
             }
             idToken = refreshedIdToken;
-            refreshToken = tokens.getString("refresh_token");
+            refreshToken = tokens.optString("refresh_token", refreshToken);
             long expiresIn = Long.parseLong(tokens.getString("expires_in"));
             idTokenExpiresAt = System.currentTimeMillis() + expiresIn * 1000;
             return idToken;
@@ -275,10 +275,13 @@ final class FirebaseRtdbRestClient {
 
     private static final class HttpStatusException extends IOException {
         final int statusCode;
+        final String responseBody;
 
-        HttpStatusException(int statusCode) {
-            super("Firebase request failed with HTTP " + statusCode + ".");
+        HttpStatusException(int statusCode, String responseBody) {
+            super("Firebase request failed with HTTP " + statusCode +
+                    (responseBody == null || responseBody.isEmpty() ? "." : ": " + responseBody));
             this.statusCode = statusCode;
+            this.responseBody = responseBody;
         }
     }
 

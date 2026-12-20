@@ -72,29 +72,90 @@ public final class HeartbeatRecoveryManager {
             }
 
             try {
-                JSONObject heartbeat = heartbeatPayload(System.currentTimeMillis());
-                client.patch("devices/" + deviceId, heartbeat);
-                if (!isCurrentSession(appContext, syncGeneration)) return true;
-                String parentUid = getParentUid(appContext);
-                if (!parentUid.isEmpty()) {
-                    client.patch("parents/" + parentUid + "/children/" + deviceId, heartbeat);
-                }
-                if (!isCurrentSession(appContext, syncGeneration)) return true;
-                pollControlCommands(appContext, client, deviceId, expectedCommandId);
-                String rotatedRefreshToken = client.getRefreshToken();
-                if (!rotatedRefreshToken.isEmpty() &&
-                        isCurrentSession(appContext, syncGeneration)) {
-                    saveRefreshToken(appContext, rotatedRefreshToken);
-                }
-                Log.i(TAG, "One-shot RTDB heartbeat sync succeeded.");
+                executeOneShotAttempt(
+                        appContext,
+                        client,
+                        deviceId,
+                        expectedCommandId,
+                        syncGeneration
+                );
                 return true;
-            } catch (IOException | JSONException | RuntimeException error) {
+            } catch (IOException error) {
+                if (isUnauthorizedOrAuthFailure(error)) {
+                    Log.w(TAG, "One-shot heartbeat auth failed; resetting the cached client and retrying once.");
+                    resetCachedClient();
+                    try {
+                        FirebaseRtdbRestClient retryClient = getClient(
+                                getApiKey(appContext),
+                                getDatabaseURL(appContext),
+                                refreshToken,
+                                uid
+                        );
+                        executeOneShotAttempt(
+                                appContext,
+                                retryClient,
+                                deviceId,
+                                expectedCommandId,
+                                syncGeneration
+                        );
+                        return true;
+                    } catch (IOException | JSONException | RuntimeException retryError) {
+                        Log.w(TAG, "One-shot RTDB heartbeat sync failed after auth retry.", retryError);
+                        return false;
+                    }
+                }
+                Log.w(TAG, "One-shot RTDB heartbeat sync failed.", error);
+                return false;
+            } catch (JSONException | RuntimeException error) {
                 Log.w(TAG, "One-shot RTDB heartbeat sync failed.", error);
                 return false;
             }
         } finally {
             syncInProgress.set(false);
         }
+    }
+
+    private static void executeOneShotAttempt(
+            Context appContext,
+            FirebaseRtdbRestClient client,
+            String deviceId,
+            String expectedCommandId,
+            long syncGeneration
+    ) throws IOException, JSONException {
+        JSONObject heartbeat = heartbeatPayload(System.currentTimeMillis());
+        client.patch("devices/" + deviceId, heartbeat);
+        if (!isCurrentSession(appContext, syncGeneration)) return;
+
+        String parentUid = getParentUid(appContext);
+        if (!parentUid.isEmpty()) {
+            try {
+                client.patch("parents/" + parentUid + "/children/" + deviceId, heartbeat);
+            } catch (IOException | RuntimeException parentError) {
+                Log.w(TAG, "Parent child heartbeat patch failed; keeping device beat.", parentError);
+            }
+        }
+        if (!isCurrentSession(appContext, syncGeneration)) return;
+
+        pollControlCommands(appContext, client, deviceId, expectedCommandId);
+        String rotatedRefreshToken = client.getRefreshToken();
+        if (!rotatedRefreshToken.trim().isEmpty() &&
+                isCurrentSession(appContext, syncGeneration)) {
+            saveRefreshToken(appContext, rotatedRefreshToken);
+        }
+        Log.i(TAG, "One-shot RTDB heartbeat sync succeeded.");
+    }
+
+    private static boolean isUnauthorizedOrAuthFailure(IOException error) {
+        String message = error.getMessage();
+        if (message == null) return false;
+        String normalized = message.toLowerCase(Locale.ROOT);
+        return normalized.contains("http 401") ||
+                normalized.contains("http 403") ||
+                normalized.contains("unauthorized") ||
+                normalized.contains("forbidden") ||
+                normalized.contains("permission denied") ||
+                normalized.contains("invalid refresh") ||
+                normalized.contains("token refresh failed");
     }
 
     private static void pollControlCommands(
@@ -488,17 +549,15 @@ public final class HeartbeatRecoveryManager {
     }
 
     private static JSONObject heartbeatPayload(long now) throws JSONException {
-        JSONObject presence = new JSONObject()
-                .put("online", true)
-                .put("heartbeatAt", now)
-                .put("lastSeen", now);
         return new JSONObject()
                 .put("online", true)
                 .put("isOnline", true)
                 .put("lastHeartbeat", now)
                 .put("lastSeen", now)
                 .put("ts", now)
-                .put("presence", presence);
+                .put("presence/online", true)
+                .put("presence/heartbeatAt", now)
+                .put("presence/lastSeen", now);
     }
 
     private static SharedPreferences preferences(Context context) {
@@ -543,6 +602,14 @@ public final class HeartbeatRecoveryManager {
             cachedUid = uid;
         }
         return cachedClient;
+    }
+
+    private static synchronized void resetCachedClient() {
+        if (cachedClient != null) cachedClient.clearCredentials();
+        cachedClient = null;
+        cachedApiKey = null;
+        cachedDatabaseUrl = null;
+        cachedUid = null;
     }
 
     public static void saveCode(Context context, String code) {
@@ -672,7 +739,8 @@ public final class HeartbeatRecoveryManager {
     }
 
     public static void saveRefreshToken(Context context, String refreshToken) {
-        if (context == null || refreshToken == null || !isRecoveryEnabled(context)) return;
+        if (context == null || refreshToken == null ||
+                refreshToken.trim().isEmpty() || !isRecoveryEnabled(context)) return;
         saveSecureString(context, "rt", refreshToken);
     }
 
