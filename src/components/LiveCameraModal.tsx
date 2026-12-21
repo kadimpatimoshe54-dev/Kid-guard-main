@@ -23,6 +23,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
   const [retryTick, setRetryTick] = useState<number>(0);
 
   const peerSessionRef = useRef<WebRTCSignalingSession | null>(null);
+  const sessionSeqRef = useRef<number>(0);
   const facingRef = useRef<'front' | 'back'>('back');
   const isSwitchingLensRef = useRef<boolean>(false);
   const isStoppedByParentRef = useRef<boolean>(false);
@@ -139,6 +140,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
   }, [clearStallTimer, clearLensGuardTimer]);
 
   useEffect(() => {
+    const seq = ++sessionSeqRef.current;
     let isMounted = true;
     let streamUnsub: (() => void) | null = null;
     let controlUnsub: (() => void) | null = null;
@@ -147,6 +149,9 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
     const cleanupEffect = () => {
       if (!isMounted) return;
       isMounted = false;
+      if (sessionSeqRef.current === seq) {
+        sessionSeqRef.current += 1;
+      }
       unregisterCleanup();
       clearStallTimer();
       clearLensGuardTimer();
@@ -174,11 +179,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
     streamStartedRef.current = false;
     let mediaReceived = false;
     let commandRequestId: string | null = null;
-    setStatus(
-      mode === 'audio'
-        ? 'Request sent. Waiting for the child to approve microphone access...'
-        : 'Request sent. Waiting for the child to approve camera access...'
-    );
+    setStatus(mode === 'audio' ? 'Connecting live audio...' : 'Connecting live camera...');
 
     const scheduleReconnect = (reason: string) => {
       if (!isMounted || isStoppedByParentRef.current) return;
@@ -309,7 +310,8 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
       pairingCode: device.pairingCode,
       mode,
       cameraFacing: facingRef.current,
-      isCancelled: () => !isMounted || isStoppedByParentRef.current,
+      isCancelled: () =>
+        !isMounted || isStoppedByParentRef.current || seq !== sessionSeqRef.current,
       onCommandId: (commandId) => {
         commandRequestId = commandId;
       },
@@ -410,14 +412,24 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
       },
     })
       .then((session) => {
-        if (!isMounted || isStoppedByParentRef.current) {
+        if (
+          !isMounted ||
+          isStoppedByParentRef.current ||
+          seq !== sessionSeqRef.current
+        ) {
           session.cleanup();
           return;
         }
         peerSessionRef.current = session;
       })
       .catch((err) => {
-        if (!isMounted || isStoppedByParentRef.current) return;
+        if (
+          !isMounted ||
+          isStoppedByParentRef.current ||
+          seq !== sessionSeqRef.current
+        ) {
+          return;
+        }
         const msg = err instanceof Error ? err.message : 'failed to start session';
         if (isWaitingForInitialStream()) {
           console.warn('Live stream startup error during connection grace period:', err);

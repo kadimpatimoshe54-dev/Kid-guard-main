@@ -1063,7 +1063,13 @@ const AppContent: React.FC = () => {
   // Child + Parent onDisconnect Presence & Heartbeat
   // ----------------------------------------------------
   useEffect(() => {
-    if (selectedRole !== 'child' || !currentUser || !database || !childHardwareId) return;
+    if (
+      selectedRole !== 'child' ||
+      !currentUser ||
+      !database ||
+      !childHardwareId ||
+      (Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('NativeScreenCapture'))
+    ) return;
 
     const stopBeat = startHeartbeat(childHardwareId);
     const unregisterCleanup = registerChildSessionCleanup(() => stopBeat());

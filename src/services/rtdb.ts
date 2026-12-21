@@ -16,8 +16,6 @@ import {
   update,
   onValue,
   get,
-  remove,
-  push,
   onDisconnect,
   runTransaction,
 } from "firebase/database";
@@ -114,6 +112,21 @@ const isPendingBinding = (value: unknown): value is PendingBinding => {
   );
 };
 
+const isPendingExpired = (record: Record<string, unknown>, now = Date.now()): boolean => {
+  const rawExpiry = record.expiresAt ?? record.expiryAt ?? record.expires_at;
+  if (typeof rawExpiry === "number" && Number.isFinite(rawExpiry)) {
+    const expiryMs = rawExpiry < 1_000_000_000_000 ? rawExpiry * 1000 : rawExpiry;
+    return expiryMs <= now;
+  }
+  return false;
+};
+
+const isPermissionError = (error: unknown): boolean => {
+  const code = String((error as any)?.code ?? "").toLowerCase();
+  const msg = String((error as any)?.message ?? "").toLowerCase();
+  return code.includes("permission") || msg.includes("permission_denied") || msg.includes("permission denied");
+};
+
 export const claimCode = async (
   code: string,
   parentUid: string
@@ -129,44 +142,93 @@ export const claimCode = async (
   if (uid !== user.uid) throw new Error("Pairing UID must match the authenticated user.");
 
   const pendingRef = ref(db, `pending_binds/${c}`);
-  const initial = (await get(pendingRef)).val();
+  const pairedAt = Date.now();
+  const syncClaimedBinding = async (claimed: PendingBinding) => {
+    const claimedDeviceId = norm(String(claimed.deviceId));
+    if (!claimedDeviceId) {
+      throw new Error("This pairing code is not linked to a child device ID.");
+    }
+    const parentChildPath = `parents/${uid}/children/${claimedDeviceId}`;
+    try {
+      await update(ref(db), {
+        [`pending_binds/${c}/status`]: "paired",
+        [`pending_binds/${c}/parentUid`]: uid,
+        [`pending_binds/${c}/pairedAt`]: pairedAt,
+        [`devices/${claimedDeviceId}/parentUid`]: uid,
+        [`devices/${claimedDeviceId}/pairingCode`]: c,
+        [`devices/${claimedDeviceId}/pairedAt`]: pairedAt,
+        [`${parentChildPath}/parentUid`]: uid,
+        [`${parentChildPath}/deviceId`]: claimedDeviceId,
+        [`${parentChildPath}/pairingCode`]: c,
+        [`${parentChildPath}/pairedAt`]: pairedAt,
+      });
+    } catch (error) {
+      if (isPermissionError(error)) {
+        throw new Error("RTDB permission denied while claiming code. Check Firebase rules and sign-in.");
+      }
+      throw error;
+    }
+  };
+  let initial: unknown;
+  try {
+    initial = (await get(pendingRef)).val();
+  } catch (error) {
+    if (isPermissionError(error)) {
+      throw new Error("RTDB permission denied while claiming code. Check Firebase rules and sign-in.");
+    }
+    throw error;
+  }
   if (
     !isPendingBinding(initial) ||
     norm(initial.pairingCode) !== c
   ) {
     throw new Error("This pairing code is invalid, expired, or already claimed by another parent.");
   }
+  if (isPendingExpired(initial, pairedAt)) {
+    throw new Error("This pairing code has expired. Generate a new FG- code on the child device.");
+  }
   if (initial.status === "paired" && initial.parentUid === uid) {
+    await syncClaimedBinding(initial);
     return { ...initial, pairingCode: c, code: c };
   }
   if (initial.status !== "pending_bind" || initial.parentUid != null) {
     throw new Error("This pairing code is invalid, expired, or already claimed by another parent.");
   }
 
-  const pairedAt = Date.now();
-  const binding = await runTransaction(
-    pendingRef,
-    (pending) => {
-      if (pending === null) return null;
-      if (
-        !isPendingBinding(pending) ||
-        norm(pending.pairingCode) !== c ||
-        pending.status !== "pending_bind" ||
-        pending.parentUid != null
-      ) {
-        return;
-      }
-      return {
-        ...pending,
-        pairingCode: c,
-        createdAt: typeof pending.createdAt === "number" ? pending.createdAt : pairedAt,
-        parentUid: uid,
-        status: "paired",
-        pairedAt,
-      };
-    },
-    { applyLocally: false }
-  );
+  let binding;
+  try {
+    binding = await runTransaction(
+      pendingRef,
+      (pending) => {
+        if (pending === null) return null;
+        if (
+          !isPendingBinding(pending) ||
+          norm(pending.pairingCode) !== c ||
+          pending.status !== "pending_bind" ||
+          pending.parentUid != null
+        ) {
+          return;
+        }
+        if (isPendingExpired(pending, Date.now())) {
+          return;
+        }
+        return {
+          ...pending,
+          pairingCode: c,
+          createdAt: typeof pending.createdAt === "number" ? pending.createdAt : pairedAt,
+          parentUid: uid,
+          status: "paired",
+          pairedAt,
+        };
+      },
+      { applyLocally: false }
+    );
+  } catch (error) {
+    if (isPermissionError(error)) {
+      throw new Error("RTDB permission denied while claiming code. Check Firebase rules and sign-in.");
+    }
+    throw error;
+  }
   const claimed = binding.snapshot.val();
   if (
     !binding.committed ||
@@ -177,6 +239,9 @@ export const claimCode = async (
   ) {
     throw new Error("This pairing code is invalid, expired, or already claimed by another parent.");
   }
+
+  await syncClaimedBinding(claimed);
+
   return { ...claimed, pairingCode: c, code: c };
 };
 
@@ -202,9 +267,12 @@ export const startHeartbeat = (deviceId: string) => {
     if (intervalId !== undefined) window.clearInterval(intervalId);
     const presenceRef = pathRef(id, "presence/online");
     const onlineRef = pathRef(id, "online");
-    onRefs = [presenceRef, onlineRef];
+    onRefs = [];
     const registerDisconnect = (heartbeatRef: ReturnType<typeof pathRef>) => {
       const key = heartbeatRef.toString();
+      if (!onRefs.some((existingRef) => existingRef.toString() === key)) {
+        onRefs.push(heartbeatRef);
+      }
       if (disconnectSetupPromises.has(key)) return;
       const setup = onDisconnect(heartbeatRef).set(false).catch((error) => {
         console.error("RTDB disconnect setup failed:", error);
@@ -213,7 +281,8 @@ export const startHeartbeat = (deviceId: string) => {
       });
       disconnectSetupPromises.set(key, setup);
     };
-    onRefs.forEach(registerDisconnect);
+    registerDisconnect(presenceRef);
+    registerDisconnect(onlineRef);
     const beat = async () => {
       if (cancelled) return;
       const now = Date.now();
@@ -249,7 +318,6 @@ export const startHeartbeat = (deviceId: string) => {
         if (childRef && registeredParentUid !== parentUid) {
           const childPresenceRef = ref(db, `parents/${parentUid}/children/${id}/presence/online`);
           const childOnlineRef = ref(db, `parents/${parentUid}/children/${id}/online`);
-          onRefs.push(childPresenceRef, childOnlineRef);
           registerDisconnect(childPresenceRef);
           registerDisconnect(childOnlineRef);
         }
@@ -391,6 +459,19 @@ const wakeCommandNames = new Set([
 const isWakeCommand = (command: string) =>
   wakeCommandNames.has(command.trim().toLowerCase().replace(/[\s_-]/g, ""));
 
+const isStopWakeCommand = (command: string) =>
+  command.trim().toLowerCase().replace(/[\s_-]/g, "").startsWith("stop");
+
+const isWakeConflictError = (error: unknown) => {
+  const message =
+    error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    message.includes("409") ||
+    message.includes("conflict") ||
+    message.includes("no matching, current pending command")
+  );
+};
+
 const wakeChildDevice = async (deviceId: string, command: string, commandId: string) => {
   const rawUrl = import.meta.env.VITE_WAKE_API_URL?.trim();
   if (!rawUrl) {
@@ -425,8 +506,8 @@ export const sendCmd = async (
   const deviceId = norm(code);
   if (!deviceId || isCancelled()) return;
   const commandId = String(extra.commandId || extra.id || `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+  const { skipWake = false, ...restExtra } = extra;
   const payload = {
-    cmd,
     id: commandId,
     commandId,
     ack: false,
@@ -434,14 +515,24 @@ export const sendCmd = async (
     status: "pending",
     error: null,
     lastError: null,
-    ...extra,
-    parentUid: extra.parentUid ?? auth.currentUser?.uid ?? null,
+    ...restExtra,
+    cmd,
+    command: cmd,
+    parentUid: restExtra.parentUid ?? auth.currentUser?.uid ?? null,
     deviceId,
   };
-  const wakeCommand = String(extra.command ?? cmd);
+  const wakeCommand = String(restExtra.command ?? cmd);
   await pushData(deviceId, "control", payload, isCancelled);
-  if (isWakeCommand(wakeCommand)) {
-    await wakeChildDevice(deviceId, wakeCommand, commandId);
+  if (!skipWake && isWakeCommand(wakeCommand) && !isStopWakeCommand(wakeCommand)) {
+    try {
+      await wakeChildDevice(deviceId, wakeCommand, commandId);
+    } catch (error) {
+      if (isWakeConflictError(error)) {
+        console.warn("Wake 409 conflict; command already pending/active in RTDB:", commandId);
+        return;
+      }
+      throw error;
+    }
   }
 };
 
