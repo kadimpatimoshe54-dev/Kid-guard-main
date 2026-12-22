@@ -145,7 +145,7 @@
             android:enabled="true"
             android:exported="false"
             android:stopWithTask="false"
-            android:foregroundServiceType="camera|dataSync" />
+            android:foregroundServiceType="camera" />
 
         <!-- Dedicated Microphone Stream Service -->
         <service
@@ -153,7 +153,7 @@
             android:enabled="true"
             android:exported="false"
             android:stopWithTask="false"
-            android:foregroundServiceType="microphone|dataSync" />
+            android:foregroundServiceType="microphone" />
 
         <!-- Notification Listener Service for Incoming Alerts -->
         <service
