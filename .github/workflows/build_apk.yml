@@ -2,9 +2,9 @@ name: Build Capacitor Android APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, backup/4670662 ]
   pull_request:
-    branches: [ main, master ]
+    branches: [ main, master, backup/4670662 ]
   workflow_dispatch:
 
 jobs:
