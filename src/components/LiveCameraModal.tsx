@@ -179,10 +179,11 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
     streamStartedRef.current = false;
     let mediaReceived = false;
     let commandRequestId: string | null = null;
+    let foregroundRequired = false;
     setStatus(mode === 'audio' ? 'Connecting live audio...' : 'Connecting live camera...');
 
     const scheduleReconnect = (reason: string) => {
-      if (!isMounted || isStoppedByParentRef.current) return;
+      if (!isMounted || isStoppedByParentRef.current || foregroundRequired) return;
       if (reconnectTimerRef.current !== null) return;
       if (reconnectAttemptsRef.current >= 4) {
         setStatus(`Low signal / disconnected (${reason}). Tap Switch Lens or Live Camera to retry.`);
@@ -211,7 +212,8 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
       }
       disconnectTimerRef.current = window.setTimeout(() => {
         disconnectTimerRef.current = null;
-        if (!isMounted || isStoppedByParentRef.current || latestConnectionState === 'connected') return;
+        if (!isMounted || isStoppedByParentRef.current ||
+            foregroundRequired || latestConnectionState === 'connected') return;
         if (isWaitingForInitialStream()) return;
         setStatus(reason);
         scheduleReconnect(reason);
@@ -245,6 +247,25 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
           if (streamStartedRef.current) {
             setStatus('Stream stopped by child device');
           }
+        } else if (data?.status === 'needs_foreground') {
+          isStoppedByParentRef.current = true;
+          foregroundRequired = true;
+          clearStallTimer();
+          clearLensGuardTimer();
+          if (disconnectTimerRef.current !== null) {
+            window.clearTimeout(disconnectTimerRef.current);
+            disconnectTimerRef.current = null;
+          }
+          if (initialStreamTimer !== null) {
+            window.clearTimeout(initialStreamTimer);
+            initialStreamTimer = null;
+          }
+          teardownSession();
+          setStatus(
+            typeof data.message === 'string' && data.message.trim()
+              ? data.message
+              : 'Open KidGuard on the child device to allow camera or microphone access, then retry.'
+          );
         } else if (data?.status === 'active' || data?.status === 'streaming') {
           const rawStreamTime = data.updatedAt ?? data.startedAt ?? data.timestamp;
           const streamTime = typeof rawStreamTime === 'number'
@@ -264,6 +285,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
             setStatus('Child stream heartbeat is stale or disconnected.');
             return;
           }
+          foregroundRequired = false;
           streamStartedRef.current = true;
           syncMediaPlayback();
           const switchingLens = isSwitchingLensRef.current;
@@ -285,11 +307,33 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
           !commandRequestId ||
           command?.commandId !== commandRequestId ||
           command?.ack !== true ||
-          command?.acknowledged !== true ||
-          command?.status !== 'failed'
+          command?.acknowledged !== true
         ) {
           return;
         }
+        if (command.status === 'queued_foreground') {
+          isStoppedByParentRef.current = true;
+          foregroundRequired = true;
+          clearStallTimer();
+          clearLensGuardTimer();
+          if (initialStreamTimer !== null) {
+            window.clearTimeout(initialStreamTimer);
+            initialStreamTimer = null;
+          }
+          if (disconnectTimerRef.current !== null) {
+            window.clearTimeout(disconnectTimerRef.current);
+            disconnectTimerRef.current = null;
+          }
+          teardownSession();
+          setStatus(
+            typeof command.error === 'string' && command.error.trim()
+              ? command.error
+              : 'Start request is queued until KidGuard is opened on the child device.'
+          );
+          return;
+        }
+        if (command.status !== 'failed') return;
+
         isStoppedByParentRef.current = true;
         clearStallTimer();
         clearLensGuardTimer();
@@ -327,6 +371,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
           return;
         }
         mediaReceived = true;
+        foregroundRequired = false;
         if (initialStreamTimer !== null) {
           window.clearTimeout(initialStreamTimer);
           initialStreamTimer = null;
@@ -378,7 +423,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
         }
       },
       onStatusChange: (msg) => {
-        if (!isMounted || isStoppedByParentRef.current) return;
+        if (!isMounted || isStoppedByParentRef.current || foregroundRequired) return;
         if (/disconnect|failed|closed|lost|ice failed/i.test(msg)) {
           deferDisconnect(msg);
           return;
@@ -401,7 +446,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
         }
       },
       onError: (err) => {
-        if (!isMounted || isStoppedByParentRef.current) return;
+        if (!isMounted || isStoppedByParentRef.current || foregroundRequired) return;
         if (isWaitingForInitialStream()) {
           console.warn('Live stream startup error during connection grace period:', err);
           setStatus('Connecting to child stream...');
@@ -426,6 +471,7 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
         if (
           !isMounted ||
           isStoppedByParentRef.current ||
+          foregroundRequired ||
           seq !== sessionSeqRef.current
         ) {
           return;
@@ -538,12 +584,21 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
   const handleClose = () => {
     isStoppedByParentRef.current = true;
     teardownSession();
+    if (targetCode) {
+      void sendCmd(targetCode, mode === 'audio' ? 'stopAudio' : 'stopStream', {
+        parentUid,
+        childId: device.childId,
+      }).catch((error: unknown) => {
+        console.error('[KidGuard] Failed to stop the child stream after closing the live view:', error);
+      });
+    }
     onClose();
   };
 
   const isTransientRecovery = /reconnecting|buffering|switching/i.test(status);
   const isErrorOrStopped =
-    !isTransientRecovery && /error|disconnect|stopped|low signal|offline|stale|timed out/i.test(status);
+    !isTransientRecovery &&
+    /error|disconnect|stopped|low signal|offline|stale|timed out|needs foreground|open kidguard/i.test(status);
   const isLiveActive = !isTransientRecovery && !isErrorOrStopped && /active/i.test(status);
 
   return (

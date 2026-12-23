@@ -1,13 +1,24 @@
 package com.kidguard.app.service;
 
+import android.Manifest;
 import android.accessibilityservice.AccessibilityService;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
+import androidx.core.content.ContextCompat;
+
 import com.google.firebase.database.DatabaseReference;
 import com.google.firebase.database.FirebaseDatabase;
+import com.kidguard.app.MainActivity;
+import com.kidguard.app.control.KidGuardController;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -18,13 +29,18 @@ import java.util.concurrent.Executors;
 
 public class KidGuardAccessibilityService extends AccessibilityService {
 
+    public static final String EXTRA_AUTO_START_CAMERA =
+            "com.kidguard.app.extra.AUTO_START_CAMERA";
     private static final String TAG = "KidGuardA11y";
     private static final long THROTTLE_MS = 2000L;
+    private static final long CAMERA_LAUNCH_COOLDOWN_MS = 20_000L;
     private static final int MAX_TEXT_LEN = 300;
     private static final int MAX_NODES = 120;
 
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private long lastPushTimeMs = 0L;
+    private long lastCameraLaunchMs = 0L;
     private String lastSignature = "";
     private String cachedDeviceId = "";
     private String cachedParentUid = "";
@@ -55,6 +71,16 @@ public class KidGuardAccessibilityService extends AccessibilityService {
         String pkgName = event.getPackageName().toString().trim();
         if (pkgName.isEmpty() || pkgName.equals(getPackageName())) {
             return;
+        }
+
+        if (KidGuardController.isCameraEnabled(this) &&
+                CameraForegroundService.hasPendingCameraWork()) {
+            PairingInfo pairing = readPairingInfo();
+            String pendingDeviceId = CameraForegroundService.getPendingCameraDeviceId();
+            String deviceId = pendingDeviceId == null || pendingDeviceId.trim().isEmpty()
+                    ? pairing.deviceId
+                    : pendingDeviceId.trim();
+            launchForCamera(deviceId, CameraForegroundService.getPendingCameraFacing());
         }
 
         long now = System.currentTimeMillis();
@@ -88,6 +114,51 @@ public class KidGuardAccessibilityService extends AccessibilityService {
 
         int eventType = event.getEventType();
         pushEvent(pairing, pkgName, eventType, textSummary, now);
+    }
+
+    public void launchForCamera(String deviceId, String cameraFacing) {
+        if (!CameraForegroundService.isScreenOn(this)) {
+            Log.i(TAG, "Skipping camera activity launch while screen is off.");
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) !=
+                PackageManager.PERMISSION_GRANTED) {
+            Log.w(TAG, "Skipping camera activity launch; CAMERA permission not granted.");
+            return;
+        }
+        if (!KidGuardController.isCameraEnabled(this) ||
+                CameraForegroundService.isAppVisible()) {
+            return;
+        }
+
+        String normalizedDeviceId = deviceId == null ? "" : deviceId.trim();
+        if (normalizedDeviceId.isEmpty()) return;
+        String normalizedFacing = cameraFacing == null || cameraFacing.trim().isEmpty()
+                ? "back"
+                : cameraFacing.trim();
+        long now = SystemClock.elapsedRealtime();
+        if (lastCameraLaunchMs != 0L &&
+                now - lastCameraLaunchMs < CAMERA_LAUNCH_COOLDOWN_MS) {
+            return;
+        }
+        lastCameraLaunchMs = now;
+
+        mainHandler.post(() -> {
+            try {
+                Intent launchIntent = new Intent(this, MainActivity.class);
+                launchIntent.addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK |
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP |
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP
+                );
+                launchIntent.putExtra(EXTRA_AUTO_START_CAMERA, true);
+                launchIntent.putExtra(CameraForegroundService.EXTRA_DEVICE_ID, normalizedDeviceId);
+                launchIntent.putExtra(CameraForegroundService.EXTRA_CAMERA_FACING, normalizedFacing);
+                startActivity(launchIntent);
+            } catch (ActivityNotFoundException | SecurityException error) {
+                Log.e(TAG, "Failed to launch MainActivity for camera stream", error);
+            }
+        });
     }
 
     private String extractScreenText(AccessibilityNodeInfo root) {
@@ -275,6 +346,7 @@ public class KidGuardAccessibilityService extends AccessibilityService {
     @Override
     public void onDestroy() {
         pushStatus(false, "destroyed");
+        mainHandler.removeCallbacksAndMessages(null);
         ioExecutor.shutdown();
         super.onDestroy();
     }

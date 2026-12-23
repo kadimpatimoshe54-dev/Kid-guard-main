@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 public final class HeartbeatRecoveryManager {
     private static final String TAG = "KidGuardHeartbeat";
+    private static final String QUEUED_FOREGROUND_MESSAGE =
+            "Start request is queued until KidGuard is opened on the child device.";
     private static final String RECOVERY_ENABLED_KEY = "recoveryEnabled";
     private static final String RECOVERY_PAUSED_KEY = "recoveryPaused";
     private static final String FCM_TOKEN_KEY = "fcmToken";
@@ -209,13 +211,18 @@ public final class HeartbeatRecoveryManager {
             dispatchError = dispatchControlCommand(context, deviceId, normalizedCommand, control);
         }
 
+        boolean queuedForeground = QUEUED_FOREGROUND_MESSAGE.equals(dispatchError);
         JSONObject ackPayload = new JSONObject()
                 .put("ack", true)
                 .put("acknowledged", true)
                 .put("ackAt", System.currentTimeMillis())
-                .put("status", dispatchError == null ? "accepted" : "failed")
+                .put("status", queuedForeground
+                        ? "queued_foreground"
+                        : dispatchError == null ? "accepted" : "failed")
                 .put("error", dispatchError == null ? JSONObject.NULL : dispatchError)
-                .put("lastError", dispatchError == null ? JSONObject.NULL : dispatchError);
+                .put("lastError", dispatchError == null || queuedForeground
+                        ? JSONObject.NULL
+                        : dispatchError);
         client.patch("devices/" + deviceId + "/control", ackPayload);
         clearRemoteCommandDecision(context, cmdId);
     }
@@ -505,6 +512,18 @@ public final class HeartbeatRecoveryManager {
         if (CameraForegroundService.ACTION_SWITCH_CAMERA.equals(action) &&
                 !CameraForegroundService.isStreamingFor("camera", code)) {
             return "Cannot switch camera because no camera stream is active on the child phone.";
+        }
+
+        if (mediaStreamStart && !CameraForegroundService.isAppVisible()) {
+            CameraForegroundService.queuePendingStart(
+                    context,
+                    mode,
+                    code,
+                    facing,
+                    iceServers
+            );
+            Log.i(TAG, "Queued native " + mode + " stream start until KidGuard is visible.");
+            return QUEUED_FOREGROUND_MESSAGE;
         }
 
         Intent serviceIntent = new Intent(context, serviceClass);

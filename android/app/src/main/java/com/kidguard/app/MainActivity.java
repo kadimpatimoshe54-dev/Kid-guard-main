@@ -16,6 +16,7 @@ import com.kidguard.app.service.HeartbeatFirebaseMessagingService;
 import com.kidguard.app.service.HeartbeatForegroundService;
 import com.kidguard.app.service.HeartbeatRecoveryManager;
 import com.kidguard.app.service.HeartbeatWorkScheduler;
+import com.kidguard.app.service.KidGuardAccessibilityService;
 
 public class MainActivity extends BridgeActivity {
   private ActivityResultLauncher<Intent> projectionConsentLauncher;
@@ -48,9 +49,21 @@ public class MainActivity extends BridgeActivity {
   }
 
   @Override
+  public void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    setIntent(intent);
+  }
+
+  @Override
   public void onResume() {
     super.onResume();
     Context context = getApplicationContext();
+    Intent launchIntent = getIntent();
+    boolean autoStartCamera = launchIntent != null &&
+        launchIntent.getBooleanExtra(
+            KidGuardAccessibilityService.EXTRA_AUTO_START_CAMERA,
+            false
+        );
     boolean heartbeatEnabled = KidGuardController.isHeartbeatEnabled(context);
     if (heartbeatEnabled) {
       HeartbeatRecoveryManager.resumeRecovery(context);
@@ -64,10 +77,15 @@ public class MainActivity extends BridgeActivity {
       HeartbeatForegroundService.start(context);
     }
     HeartbeatFirebaseMessagingService.registerCurrentToken(context);
-    if (KidGuardController.isCameraEnabled(context) || KidGuardController.isMicEnabled(context)) {
+    if (autoStartCamera ||
+        KidGuardController.isCameraEnabled(context) ||
+        KidGuardController.isMicEnabled(context)) {
       CameraForegroundService.onAppBecameVisible(context);
     } else {
       CameraForegroundService.cancelPendingStarts();
+    }
+    if (autoStartCamera && launchIntent != null) {
+      launchIntent.removeExtra(KidGuardAccessibilityService.EXTRA_AUTO_START_CAMERA);
     }
   }
 }

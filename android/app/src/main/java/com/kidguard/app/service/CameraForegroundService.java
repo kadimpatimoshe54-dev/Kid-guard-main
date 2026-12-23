@@ -97,7 +97,8 @@ public class CameraForegroundService extends Service {
 
     private static final String TAG = "KidGuardCameraService";
     private static final String CHANNEL_ID = "camera_stream_quiet_v3";
-    private static final String FALLBACK_CHANNEL_ID = "kidguard_foreground_fallback";
+    private static final String FOREGROUND_REQUIRED_MESSAGE =
+            "Open KidGuard to allow camera or microphone access, then try again.";
     private static final int CAMERA_NOTIFICATION_ID = 4103;
     private static final int AUDIO_NOTIFICATION_ID = 4104;
     private static final int SCREEN_NOTIFICATION_ID = 4105;
@@ -241,12 +242,33 @@ public class CameraForegroundService extends Service {
         return powerManager != null && powerManager.isInteractive();
     }
 
+    public static boolean hasPendingCameraWork() {
+        return pendingCameraStartIntent != null || pendingCameraRecovery;
+    }
+
+    public static String getPendingCameraDeviceId() {
+        Intent startIntent = pendingCameraStartIntent;
+        return startIntent == null ? "" : startIntent.getStringExtra(EXTRA_DEVICE_ID);
+    }
+
+    public static String getPendingCameraFacing() {
+        Intent startIntent = pendingCameraStartIntent;
+        if (startIntent == null) return "back";
+        String facing = startIntent.getStringExtra(EXTRA_CAMERA_FACING);
+        return facing == null || facing.trim().isEmpty() ? "back" : facing.trim();
+    }
+
     public static boolean restartSavedStream(Context context, String streamMode) {
         if (context == null || (!"camera".equals(streamMode) && !"audio".equals(streamMode))) {
             return true;
         }
         CameraForegroundService service = ACTIVE_SERVICE_INSTANCES.get(streamMode);
         if (service != null && service.isActiveFor(streamMode, service.deviceId)) return true;
+        if (!isAppVisible()) {
+            if ("audio".equals(streamMode)) pendingAudioRecovery = true;
+            else pendingCameraRecovery = true;
+            return true;
+        }
         boolean screenOn = isScreenOn(context);
         if (!screenOn && service != null && service.pausedForScreenOff) return true;
         boolean pendingRecovery = "audio".equals(streamMode)
@@ -280,7 +302,7 @@ public class CameraForegroundService extends Service {
     }
 
     public static void onAppBecameVisible(Context context) {
-        if (context == null || !isScreenOn(context)) return;
+        if (context == null || !isScreenOn(context) || !isAppVisible()) return;
         Intent cameraStartIntent = pendingCameraStartIntent;
         if (!KidGuardController.isCameraEnabled(context)) {
             cancelPendingStart("camera");
@@ -362,6 +384,11 @@ public class CameraForegroundService extends Service {
     }
 
     private static void startPendingStream(Context context, String streamMode, Intent startIntent) {
+        if (!isAppVisible()) {
+            if ("audio".equals(streamMode)) pendingAudioStartIntent = startIntent;
+            else pendingCameraStartIntent = startIntent;
+            return;
+        }
         try {
             ContextCompat.startForegroundService(context.getApplicationContext(), startIntent);
         } catch (RuntimeException error) {
@@ -615,7 +642,6 @@ public class CameraForegroundService extends Service {
         boolean foregroundPromoted = startForegroundSafe();
         Log.i(TAG, "onStartCommand action=" + action + " mode=" + mode +
                 " foregroundPromoted=" + foregroundPromoted);
-
         if (!isScreenOn(this) && isRestartableMode(mode)) {
             if ("audio".equals(mode)) pendingAudioRecovery = true;
             else pendingCameraRecovery = true;
@@ -628,12 +654,6 @@ public class CameraForegroundService extends Service {
                 ) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             String commandId = intent == null ? null : intent.getStringExtra("commandId");
             sendStatus("error", "Camera permission is required to start camera streaming.", commandId);
-            stopStreaming("error", false, false);
-            return START_NOT_STICKY;
-        }
-
-        if (!foregroundPromoted) {
-            sendStatus("error", "Unable to start a safe foreground notification.");
             stopStreaming("error", false, false);
             return START_NOT_STICKY;
         }
@@ -789,6 +809,12 @@ public class CameraForegroundService extends Service {
             return START_NOT_STICKY;
         }
 
+        if (!foregroundPromoted) {
+            sendStatus("needs_foreground", FOREGROUND_REQUIRED_MESSAGE);
+            stopStreaming("needs_foreground", true, false);
+            return START_NOT_STICKY;
+        }
+
         if (!isScreenOn(this) && isRestartableMode(mode)) {
             stopped = true;
             starting = false;
@@ -850,65 +876,13 @@ public class CameraForegroundService extends Service {
         } catch (SecurityException error) {
             Log.e(TAG, "Camera or microphone foreground-service promotion was denied.", error);
             foregroundStartFailed = true;
-            promoteSafeFallback();
+            releaseWakeLock();
             return false;
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to promote the stream service immediately.", error);
             foregroundStartFailed = true;
-            promoteSafeFallback();
+            releaseWakeLock();
             return false;
-        }
-    }
-
-    private void promoteSafeFallback() {
-        try {
-            startFallbackForeground();
-            String type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? "dataSync" : "legacy";
-            Log.i(TAG, "startForeground_fallback_ok mode=" + mode + " type=" + type);
-        } catch (RuntimeException fallbackError) {
-            Log.e(TAG, "Unable to promote the fallback foreground notification.", fallbackError);
-        }
-        releaseWakeLock();
-    }
-
-    private void startFallbackForeground() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                    FALLBACK_CHANNEL_ID,
-                    "KidGuard service",
-                    NotificationManager.IMPORTANCE_MIN
-            );
-            channel.setSound(null, null);
-            channel.enableVibration(false);
-            channel.setShowBadge(false);
-            channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
-            NotificationManager manager = getSystemService(NotificationManager.class);
-            if (manager == null) {
-                throw new IllegalStateException("NotificationManager is unavailable.");
-            }
-            manager.createNotificationChannel(channel);
-        }
-
-        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(this, FALLBACK_CHANNEL_ID)
-                : new Notification.Builder(this);
-        Notification notification = builder
-                .setSmallIcon(R.drawable.ic_stat_kidguard)
-                .setContentTitle("KidGuard")
-                .setContentText("Service is stopping")
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .setVisibility(Notification.VISIBILITY_SECRET)
-                .setCategory(Notification.CATEGORY_SERVICE)
-                .build();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                    notificationId(),
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            );
-        } else {
-            startForeground(notificationId(), notification);
         }
     }
 
@@ -1333,6 +1307,7 @@ public class CameraForegroundService extends Service {
                             "stopScreenShare".equalsIgnoreCase(name) ||
                             "stopAudio".equalsIgnoreCase(name) ||
                             "stopAudioStream".equalsIgnoreCase(name)) {
+                        clearAcknowledgedStopCommand(commandId);
                         stopStreaming("stopped", true, true);
                         return;
                     }
@@ -1347,6 +1322,29 @@ public class CameraForegroundService extends Service {
             sendStatus("signaling_error", error.getMessage());
         }
         if (!stopped) scheduleSignalingPoll();
+    }
+
+    private void clearAcknowledgedStopCommand(String commandId) {
+        String controlPath = "devices/" + deviceId + "/control";
+        try {
+            JSONObject current = database.get(controlPath);
+            if (current == null) return;
+            String currentCommandId = current.optString(
+                    "commandId",
+                    current.optString("id", "")
+            ).trim();
+            if (!commandId.equals(currentCommandId)) return;
+
+            JSONObject clearedCommand = new JSONObject();
+            clearedCommand.put("cmd", JSONObject.NULL);
+            clearedCommand.put("command", JSONObject.NULL);
+            clearedCommand.put("commandId", JSONObject.NULL);
+            clearedCommand.put("id", JSONObject.NULL);
+            clearedCommand.put("ackAt", JSONObject.NULL);
+            database.patch(controlPath, clearedCommand);
+        } catch (Exception error) {
+            Log.w(TAG, "Unable to clear the acknowledged stop command.", error);
+        }
     }
 
     private void refreshStreamStatusFromHeartbeat() {
@@ -1654,6 +1652,9 @@ public class CameraForegroundService extends Service {
                     status.put("updatedAt", System.currentTimeMillis());
                     status.put("parentUid", parentUid);
                     status.put("deviceId", deviceId);
+                    if ("needs_foreground".equals(finalStatus)) {
+                        status.put("message", FOREGROUND_REQUIRED_MESSAGE);
+                    }
                     String path = streamPath();
                     ensureSignalingExecutor().execute(() -> {
                         try {
@@ -1706,6 +1707,9 @@ public class CameraForegroundService extends Service {
                 status.put("updatedAt", System.currentTimeMillis());
                 status.put("parentUid", parentUid);
                 status.put("deviceId", deviceId);
+                if ("needs_foreground".equals(finalStatus)) {
+                    status.put("message", FOREGROUND_REQUIRED_MESSAGE);
+                }
 
                 FirebaseRtdbRestClient client = database;
                 String path = streamPath();
@@ -1802,6 +1806,8 @@ public class CameraForegroundService extends Service {
     public void onTaskRemoved(Intent rootIntent) {
         sendStatus("task_removed", null);
         if (!stopped && isRestartableMode(mode) && deviceId != null) {
+            if ("audio".equals(mode)) pendingAudioRecovery = true;
+            else pendingCameraRecovery = true;
             renewWakeLockIfNeeded();
             ACTIVE_STREAMS.put(mode, deviceId);
             ACTIVE_SERVICE_INSTANCES.put(mode, this);
