@@ -243,6 +243,7 @@ export interface ManagedWebRTCSession {
 export interface WebRTCSignalingSession extends ManagedWebRTCSession {
   reconnect: () => Promise<void>;
   switchCamera: (facing: 'front' | 'back') => Promise<void>;
+  stop?: () => Promise<void>;
   commandId?: string;
   checkCodeValidity?: () => Promise<PairingCodeValidationResult>;
 }
@@ -558,11 +559,20 @@ export const startWebRTC = async (
         peer.addTransceiver('audio', { direction: 'recvonly' });
       }
 
+      const channel = mode === 'screen' ? 'screen' : mode === 'audio' ? 'audio' : 'stream';
+      const previousAnswer = await get(ref(database, `devices/${cleanCode}/${channel}/answer`));
+      const previousAnswerSdp = previousAnswer.child('sdp').val();
+      if (isSessionInactive()) {
+        cleanup();
+        return { peerConnection: null, cleanup };
+      }
+
       unsubs.push(
         watchSDP(cleanCode, mode, 'answer', async (answer) => {
           if (
             isSessionInactive() ||
             peer.signalingState !== 'have-local-offer' ||
+            answer.sdp === previousAnswerSdp ||
             peer.currentRemoteDescription?.sdp === answer.sdp ||
             settingRemote
           ) return;
@@ -618,11 +628,12 @@ export const startParentWebRTCSession = async (
   parentSessionGenerations.set(sessionKey, sessionGeneration);
   let facing = options.cameraFacing || 'back';
   let active: ManagedWebRTCSession | null = null;
-  let stopTimer: any = null;
+  let cleanupTimer: number | null = null;
   let parentViewingTimer: number | null = null;
   let latestCommandId = '';
   let closed = false;
   let initGeneration = 0;
+  let explicitStopPromise: Promise<void> | null = null;
 
   const init = async () => {
     const currentInitGeneration = ++initGeneration;
@@ -630,11 +641,8 @@ export const startParentWebRTCSession = async (
       closed || auth.currentUser === null || options.isCancelled?.() === true ||
       parentSessionGenerations.get(sessionKey) !== sessionGeneration ||
       initGeneration !== currentInitGeneration;
-    if (stopTimer) { clearTimeout(stopTimer); stopTimer = null; }
+    if (cleanupTimer !== null) { clearTimeout(cleanupTimer); cleanupTimer = null; }
     active?.cleanup(); active = null;
-    if (isSessionCancelled()) return;
-    const metadata = { parentUid, deviceId: code };
-    await stopStreamNode(code, mode, isSessionCancelled, metadata);
     if (isSessionCancelled()) return;
 
     const session = await startWebRTC(code, false, {
@@ -658,6 +666,7 @@ export const startParentWebRTCSession = async (
         childId,
         cameraFacing: facing,
       }, isSessionCancelled);
+      if (isSessionCancelled()) return;
       updateParentViewingLease(code, parentUid, true);
       if (parentViewingTimer === null) {
         parentViewingTimer = window.setInterval(
@@ -678,6 +687,20 @@ export const startParentWebRTCSession = async (
     get peerConnection() { return active?.peerConnection || null; },
     get commandId() { return latestCommandId; },
     reconnect: init,
+    stop: () => {
+      if (explicitStopPromise) return explicitStopPromise;
+      updateParentViewingLease(code, parentUid, false);
+      explicitStopPromise = Promise.all([
+        stopStreamNode(code, mode, () => !auth.currentUser, { parentUid, deviceId: code }),
+        sendCmd(
+          code,
+          mode === 'audio' ? 'stopAudio' : 'stopStream',
+          { parentUid, childId },
+          () => !auth.currentUser
+        ),
+      ]).then(() => {});
+      return explicitStopPromise;
+    },
     switchCamera: async (next: 'front' | 'back') => {
       try {
         await sendCmd(code, 'switchCamera', { parentUid, childId, cameraFacing: next }, () =>
@@ -694,31 +717,17 @@ export const startParentWebRTCSession = async (
       if (closed) return;
       closed = true;
       initGeneration += 1;
-      if (stopTimer) { clearTimeout(stopTimer); stopTimer = null; }
+      if (cleanupTimer !== null) { clearTimeout(cleanupTimer); cleanupTimer = null; }
       if (parentViewingTimer !== null) {
         window.clearInterval(parentViewingTimer);
         parentViewingTimer = null;
       }
-      updateParentViewingLease(code, parentUid, false);
       active?.cleanup(); active = null;
-      stopTimer = setTimeout(() => {
-        stopTimer = null;
+      cleanupTimer = window.setTimeout(() => {
+        cleanupTimer = null;
         const isCurrentSession = () => parentSessionGenerations.get(sessionKey) === sessionGeneration;
         if (!isCurrentSession()) return;
-        if (!auth.currentUser) {
-          parentSessionGenerations.delete(sessionKey);
-          return;
-        }
-        void sendCmd(
-          code,
-          mode === 'audio' ? 'stopAudio' : 'stopStream',
-          { parentUid, childId },
-          () => !auth.currentUser || !isCurrentSession()
-        ).catch((error: unknown) => {
-          console.error('[KidGuard] Failed to stop the child stream after parent cleanup:', error);
-        }).finally(() => {
-          if (isCurrentSession()) parentSessionGenerations.delete(sessionKey);
-        });
+        parentSessionGenerations.delete(sessionKey);
       }, 0);
     },
   };

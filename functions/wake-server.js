@@ -7,7 +7,7 @@ const { getMessaging } = require("firebase-admin/messaging");
 const DATABASE_URL =
   process.env.FIREBASE_DATABASE_URL ||
   "https://kidguard-3b499-default-rtdb.asia-southeast1.firebasedatabase.app";
-const MAX_COMMAND_AGE_MS = 5 * 60 * 1000;
+const MAX_COMMAND_AGE_MS = 30 * 1000;
 const MAX_FUTURE_SKEW_MS = 60 * 1000;
 const MAX_BODY_BYTES = 16 * 1024;
 const wakeCommands = new Set([
@@ -22,6 +22,22 @@ const wakeCommands = new Set([
 
 function normalizeCommand(value) {
   return String(value || "").trim().toLowerCase().replace(/[\s_-]/g, "");
+}
+
+async function clearExpiredPendingCommand(controlRef, commandId, parentUid, now) {
+  await controlRef.transaction((current) => {
+    if (!current || current.parentUid !== parentUid ||
+        current.ack === true || current.acknowledged === true) {
+      return;
+    }
+    const storedCommandId = String(current.commandId || current.id || "").trim();
+    const requestedAt = Number(current.requestedAt || current.ts || 0);
+    if (!commandId || storedCommandId !== commandId ||
+        (Number.isFinite(requestedAt) && requestedAt >= now - MAX_COMMAND_AGE_MS)) {
+      return;
+    }
+    return null;
+  });
 }
 
 function sendJson(response, status, value) {
@@ -122,11 +138,20 @@ async function handleWake(request, response) {
   const storedCommand = String(control.command || control.cmd || "").trim();
   const requestedAt = Number(control.requestedAt || control.ts || 0);
   const now = Date.now();
+  const isExpired = !Number.isFinite(requestedAt) || requestedAt < now - MAX_COMMAND_AGE_MS;
+  if (storedCommandId && isExpired &&
+      control.ack !== true && control.acknowledged !== true) {
+    await clearExpiredPendingCommand(
+      database.ref(`devices/${deviceId}/control`),
+      storedCommandId,
+      decodedToken.uid,
+      now,
+    );
+  }
   if (storedCommandId !== commandId ||
       normalizeCommand(storedCommand) !== normalizeCommand(command) ||
       control.ack === true || control.acknowledged === true ||
-      !Number.isFinite(requestedAt) ||
-      requestedAt < now - MAX_COMMAND_AGE_MS ||
+      isExpired ||
       requestedAt > now + MAX_FUTURE_SKEW_MS) {
     sendJson(response, 409, { error: "No matching, current pending command was found in RTDB." });
     return;
@@ -139,7 +164,10 @@ async function handleWake(request, response) {
       ? tokenRecord.token.trim()
       : "";
   if (!fcmToken) {
-    sendJson(response, 409, { error: "The child device has no registered FCM token." });
+    sendJson(response, 503, {
+      status: "fcm_token_missing",
+      error: "The child device has no registered FCM token and cannot be woken.",
+    });
     return;
   }
 
@@ -154,7 +182,7 @@ async function handleWake(request, response) {
       },
       android: {
         priority: "high",
-        ttl: MAX_COMMAND_AGE_MS,
+        ttl: Math.ceil(MAX_COMMAND_AGE_MS / 1000),
       },
     });
     sendJson(response, 200, { name });

@@ -26,7 +26,12 @@
       "$deviceId": {
         ".read": "auth != null && (!data.exists() || auth.uid == data.child('parentUid').val() || auth.uid == data.child('childUid').val())",
         ".write": "auth != null && (auth.uid == data.child('childUid').val() || (!data.exists() && auth.uid == newData.child('childUid').val() && newData.child('deviceId').val() == $deviceId) || auth.uid == data.child('parentUid').val() || (data.child('pairingCode').exists() && auth.uid == root.child('pending_binds').child(data.child('pairingCode').val()).child('parentUid').val() && root.child('pending_binds').child(data.child('pairingCode').val()).child('deviceId').val() == $deviceId) || (!newData.exists() && root.child('user_pairing_codes').child($deviceId).exists() && auth.uid == $deviceId))",
-        ".validate": "!newData.exists() || ((!data.child('childUid').exists() || newData.child('childUid').val() == data.child('childUid').val()) && (!data.child('parentUid').exists() || newData.child('parentUid').val() == data.child('parentUid').val() || ((auth.uid == data.child('parentUid').val() || auth.uid == data.child('childUid').val()) && newData.child('parentUid').val() == null)))"
+        ".validate": "!newData.exists() || ((!data.child('childUid').exists() || newData.child('childUid').val() == data.child('childUid').val()) && (!data.child('parentUid').exists() || newData.child('parentUid').val() == data.child('parentUid').val() || ((auth.uid == data.child('parentUid').val() || auth.uid == data.child('childUid').val()) && newData.child('parentUid').val() == null)))",
+        "stream": {
+          "answer": {
+            ".validate": "newData.hasChildren(['type', 'sdp', 'parentUid', 'deviceId']) && newData.child('type').val() == 'answer' && newData.child('sdp').isString() && newData.child('sdp').val().length > 0 && newData.child('parentUid').isString() && newData.child('parentUid').val().length > 0 && newData.child('parentUid').val() == root.child('devices').child($deviceId).child('parentUid').val() && newData.child('deviceId').val() == $deviceId"
+          }
+        }
       }
     },
     "pairings": {

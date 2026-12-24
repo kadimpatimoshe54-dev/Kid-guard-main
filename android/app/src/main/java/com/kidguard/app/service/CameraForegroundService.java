@@ -264,11 +264,6 @@ public class CameraForegroundService extends Service {
         }
         CameraForegroundService service = ACTIVE_SERVICE_INSTANCES.get(streamMode);
         if (service != null && service.isActiveFor(streamMode, service.deviceId)) return true;
-        if (!isAppVisible()) {
-            if ("audio".equals(streamMode)) pendingAudioRecovery = true;
-            else pendingCameraRecovery = true;
-            return true;
-        }
         boolean screenOn = isScreenOn(context);
         if (!screenOn && service != null && service.pausedForScreenOff) return true;
         boolean pendingRecovery = "audio".equals(streamMode)
@@ -293,7 +288,7 @@ public class CameraForegroundService extends Service {
         try {
             ContextCompat.startForegroundService(context.getApplicationContext(), serviceIntent);
             return true;
-        } catch (RuntimeException error) {
+        } catch (SecurityException | IllegalStateException error) {
             if ("audio".equals(streamMode)) pendingAudioRecovery = true;
             else pendingCameraRecovery = true;
             Log.w(TAG, "Unable to restart the saved " + streamMode + " stream.", error);
@@ -384,11 +379,6 @@ public class CameraForegroundService extends Service {
     }
 
     private static void startPendingStream(Context context, String streamMode, Intent startIntent) {
-        if (!isAppVisible()) {
-            if ("audio".equals(streamMode)) pendingAudioStartIntent = startIntent;
-            else pendingCameraStartIntent = startIntent;
-            return;
-        }
         try {
             ContextCompat.startForegroundService(context.getApplicationContext(), startIntent);
         } catch (RuntimeException error) {

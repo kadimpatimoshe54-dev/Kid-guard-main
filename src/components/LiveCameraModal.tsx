@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Video, Mic, Volume2, VolumeX, RefreshCw, Sun } from 'lucide-react';
 import { startParentWebRTCSession, WebRTCSignalingSession } from '../services/webrtc';
-import { database, registerChildSessionCleanup, sendCmd } from '../services/firebase';
+import { database, registerChildSessionCleanup, sendCmd, stopStreamNode } from '../services/firebase';
 import { ref, onValue } from 'firebase/database';
 
 const INITIAL_STREAM_TIMEOUT_MS = 5 * 60 * 1000;
@@ -583,12 +583,23 @@ export const LiveCameraModal: React.FC<Props> = ({ device, parentUid, onClose })
 
   const handleClose = () => {
     isStoppedByParentRef.current = true;
+    const session = peerSessionRef.current;
     teardownSession();
-    if (targetCode) {
-      void sendCmd(targetCode, mode === 'audio' ? 'stopAudio' : 'stopStream', {
-        parentUid,
-        childId: device.childId,
-      }).catch((error: unknown) => {
+    if (session?.stop) {
+      void session.stop().catch((error: unknown) => {
+        console.error('[KidGuard] Failed to stop the child stream after closing the live view:', error);
+      });
+    } else if (targetCode) {
+      void Promise.all([
+        stopStreamNode(targetCode, mode === 'audio' ? 'audio' : 'camera', () => false, {
+          parentUid,
+          deviceId: targetCode,
+        }),
+        sendCmd(targetCode, mode === 'audio' ? 'stopAudio' : 'stopStream', {
+          parentUid,
+          childId: device.childId,
+        }),
+      ]).catch((error: unknown) => {
         console.error('[KidGuard] Failed to stop the child stream after closing the live view:', error);
       });
     }

@@ -57,8 +57,11 @@ export const pathRef = (code: string, sub = "") =>
   ref(db, `devices/${norm(code)}${sub ? `/${sub}` : ""}`);
 const streamChannel = (mode: StreamMode) => mode === "screen" ? "screen" : mode === "audio" ? "audio" : "stream";
 const streamMetadata = (code: string, metadata: StreamWriteMetadata = {}) => ({
-  parentUid: metadata.parentUid ?? null,
-  deviceId: metadata.deviceId ?? norm(code),
+  parentUid:
+    metadata.parentUid?.trim() ||
+    auth.currentUser?.uid?.trim() ||
+    null,
+  deviceId: metadata.deviceId?.trim() || norm(code),
 });
 
 const clean = (data: any) =>
@@ -579,6 +582,10 @@ export const startStreamNode = async (
     status: "active",
     startedAt: now,
     updatedAt: now,
+    offer: null,
+    answer: null,
+    childCandidates: null,
+    parentCandidates: null,
     ...streamMetadata(code, metadata),
   });
 };
@@ -608,6 +615,14 @@ export const sendSDP = async (
   metadata: StreamWriteMetadata = {}
 ) => {
   if (isCancelled()) return;
+  if (
+    !sdp ||
+    sdp.type !== type ||
+    typeof sdp.sdp !== "string" ||
+    !sdp.sdp.trim()
+  ) {
+    throw new Error(`Cannot write an empty or mismatched WebRTC ${type}.`);
+  }
   await ensureAuthenticatedUser();
   if (isCancelled()) return;
   return set(pathRef(code, `${streamChannel(mode)}/${type}`), clean({
@@ -691,7 +706,10 @@ export const stopStreamNode = async (
   return update(pathRef(code, streamChannel(mode)), {
     status: "stopped",
     updatedAt: Date.now(),
-    parentUid: metadata.parentUid ?? null,
-    deviceId: metadata.deviceId ?? norm(code),
+    offer: null,
+    answer: null,
+    childCandidates: null,
+    parentCandidates: null,
+    ...streamMetadata(code, metadata),
   });
 };
