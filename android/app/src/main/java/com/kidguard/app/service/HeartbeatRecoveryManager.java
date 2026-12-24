@@ -1,6 +1,7 @@
 package com.kidguard.app.service;
 
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -23,8 +24,6 @@ import java.util.concurrent.atomic.AtomicLong;
 
 public final class HeartbeatRecoveryManager {
     private static final String TAG = "KidGuardHeartbeat";
-    private static final String QUEUED_FOREGROUND_MESSAGE =
-            "Start request is queued until KidGuard is opened on the child device.";
     private static final String RECOVERY_ENABLED_KEY = "recoveryEnabled";
     private static final String RECOVERY_PAUSED_KEY = "recoveryPaused";
     private static final String FCM_TOKEN_KEY = "fcmToken";
@@ -211,18 +210,21 @@ public final class HeartbeatRecoveryManager {
             dispatchError = dispatchControlCommand(context, deviceId, normalizedCommand, control);
         }
 
-        boolean queuedForeground = QUEUED_FOREGROUND_MESSAGE.equals(dispatchError);
         JSONObject ackPayload = new JSONObject()
                 .put("ack", true)
                 .put("acknowledged", true)
                 .put("ackAt", System.currentTimeMillis())
-                .put("status", queuedForeground
-                        ? "queued_foreground"
-                        : dispatchError == null ? "accepted" : "failed")
+                .put("status", dispatchError == null ? "completed" : "failed")
                 .put("error", dispatchError == null ? JSONObject.NULL : dispatchError)
-                .put("lastError", dispatchError == null || queuedForeground
-                        ? JSONObject.NULL
-                        : dispatchError);
+                .put("lastError", dispatchError == null ? JSONObject.NULL : dispatchError);
+        JSONObject latestControl = client.get("devices/" + deviceId + "/control");
+        if (latestControl == null ||
+                !cmdId.equals(latestControl.optString(
+                        "commandId",
+                        latestControl.optString("id", "")
+                ).trim())) {
+            return;
+        }
         client.patch("devices/" + deviceId + "/control", ackPayload);
         clearRemoteCommandDecision(context, cmdId);
     }
@@ -283,7 +285,7 @@ public final class HeartbeatRecoveryManager {
                         facing,
                         "camera",
                         iceServers,
-                        null
+                        control.optString("commandId", control.optString("id", ""))
                 );
                 break;
             case "STOP_CAMERA":
@@ -331,7 +333,7 @@ public final class HeartbeatRecoveryManager {
                         null,
                         "audio",
                         iceServers,
-                        null
+                        control.optString("commandId", control.optString("id", ""))
                 );
                 break;
             case "STOP_AUDIO":
@@ -514,19 +516,8 @@ public final class HeartbeatRecoveryManager {
             return "Cannot switch camera because no camera stream is active on the child phone.";
         }
 
-        if (mediaStreamStart && !CameraForegroundService.isAppVisible()) {
-            CameraForegroundService.queuePendingStart(
-                    context,
-                    mode,
-                    code,
-                    facing,
-                    iceServers
-            );
-            Log.i(TAG, "Queued native " + mode + " stream start until KidGuard is visible.");
-            return QUEUED_FOREGROUND_MESSAGE;
-        }
-
-        Intent serviceIntent = new Intent(context, serviceClass);
+        Intent serviceIntent = new Intent();
+        serviceIntent.setComponent(new ComponentName(context, serviceClass));
         serviceIntent.setAction(action);
         serviceIntent.putExtra(CameraForegroundService.EXTRA_DEVICE_ID, code);
         serviceIntent.putExtra(CameraForegroundService.EXTRA_UID, getUid(context));

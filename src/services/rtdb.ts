@@ -459,11 +459,14 @@ const wakeCommandNames = new Set([
   "startlocation", "stoplocation",
 ]);
 
+const normalizeWakeCommand = (command: string) =>
+  command.trim().toLowerCase().replace(/[\s_-]/g, "");
+
 const isWakeCommand = (command: string) =>
-  wakeCommandNames.has(command.trim().toLowerCase().replace(/[\s_-]/g, ""));
+  wakeCommandNames.has(normalizeWakeCommand(command));
 
 const isStopWakeCommand = (command: string) =>
-  command.trim().toLowerCase().replace(/[\s_-]/g, "").startsWith("stop");
+  normalizeWakeCommand(command).startsWith("stop");
 
 const isWakeConflictError = (error: unknown) => {
   const message =
@@ -474,6 +477,8 @@ const isWakeConflictError = (error: unknown) => {
     message.includes("no matching, current pending command")
   );
 };
+
+const wakeConflictLogTimes = new Map<string, number>();
 
 const wakeChildDevice = async (deviceId: string, command: string, commandId: string) => {
   const rawUrl = import.meta.env.VITE_WAKE_API_URL?.trim();
@@ -526,12 +531,19 @@ export const sendCmd = async (
   };
   const wakeCommand = String(restExtra.command ?? cmd);
   await pushData(deviceId, "control", payload, isCancelled);
-  if (!skipWake && isWakeCommand(wakeCommand) && !isStopWakeCommand(wakeCommand)) {
+  const isStopStreamCommand = normalizeWakeCommand(wakeCommand) === "stopstream";
+  if (!skipWake && isWakeCommand(wakeCommand) &&
+      (!isStopWakeCommand(wakeCommand) || isStopStreamCommand)) {
     try {
       await wakeChildDevice(deviceId, wakeCommand, commandId);
     } catch (error) {
       if (isWakeConflictError(error)) {
-        console.warn("Wake 409 conflict; command already pending/active in RTDB:", commandId);
+        const now = Date.now();
+        const previousLogAt = wakeConflictLogTimes.get(deviceId) || 0;
+        if (now - previousLogAt >= 15_000) {
+          console.warn("Wake 409 conflict; command already pending/active in RTDB:", commandId);
+          wakeConflictLogTimes.set(deviceId, now);
+        }
         return;
       }
       throw error;
@@ -539,14 +551,37 @@ export const sendCmd = async (
   }
 };
 
-export const watchCmd = (code: string, cb: (cmd: any) => void) => {
+export const watchCmd = (code: string, cb: (cmd: any) => void | Promise<void>) => {
   let lastId = "";
   return watchData(code, "control", (c) => {
     if (!c?.cmd || c.ack !== false) return;
     const id = String(c.id || c.ts || `${c.cmd}_${c.requestedAt ?? "default"}`);
     if (id !== lastId) {
       lastId = id;
-      cb(c);
+      void Promise.resolve(cb(c)).catch(async (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error("[KidGuard] Remote command failed:", message);
+        try {
+          await runTransaction(pathRef(code, "control"), (current) => {
+            if (!current ||
+                String(current.commandId || current.id || "").trim() !== id ||
+                current.ack === true || current.acknowledged === true) {
+              return;
+            }
+            return {
+              ...current,
+              ack: true,
+              acknowledged: true,
+              status: "failed",
+              error: message,
+              lastError: message,
+              ackAt: Date.now(),
+            };
+          });
+        } catch (ackError) {
+          console.error("[KidGuard] Failed to acknowledge the failed remote command:", ackError);
+        }
+      });
     }
   });
 };
@@ -561,6 +596,10 @@ export const ackCmd = async (
   if (isCancelled()) return;
   return update(pathRef(code, "control"), {
     ack: true,
+    acknowledged: true,
+    status: "completed",
+    error: null,
+    lastError: null,
     ackAt: Date.now(),
     ...streamMetadata(code, metadata),
   });
